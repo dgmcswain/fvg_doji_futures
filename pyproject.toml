@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=70.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fvg-doji-futures"
+version = "0.1.0"
+description = "Automated FVG + Doji intraday futures trading bot with HTF/LTF Heikin-Ashi regime filtering and Schwab WebSocket streaming."
+requires-python = ">=3.12"
+dependencies = [
+    "schwabdev>=3.0.0",
+    "flask>=3.1.0",
+    "pandas>=2.2.0",
+    "numpy>=2.0.0",
+    "pyarrow>=18.0.0",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.7.0",
+    "pyotp>=2.9",
+    "playwright>=1.50.0",
+    "tzdata>=2024.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[project.scripts]
+fvg-doji-bot = "main:cli"
+fvg-doji-dashboard = "dashboard.app:main"
+
+[tool.setuptools]
+packages = ["dashboard"]
+py-modules = [
+    "protocols",
+    "config",
+    "infrastructure",
+    "schwab_auth",
+    "market_data",
+    "regime",
+    "strategy",
+    "broker",
+    "risk_manager",
+    "counterfactual",
+    "backtester",
+    "container",
+    "main",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+addopts = "-q"

@@ -1,0 +1,1641 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FVG + Doji Futures Trading Bot - McSwain Trading Operations LLC</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+  <link rel="shortcut icon" href="/favicon.ico" />
+  <style>
+    :root {
+      --bg-primary: #06080e;
+      --bg-card: #0a0d18;
+      --bg-card-alt: #0d1222;
+      --bg-input: #070a14;
+      --border: #161f33;
+      --text-main: #f1f5f9;
+      --text-muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-hover: #0ea5e9;
+      --green: #00ff88;
+      --green-bg: rgba(0, 255, 136, 0.12);
+      --amber: #ffb700;
+      --amber-bg: rgba(255, 183, 0, 0.14);
+      --red: #ff3366;
+      --red-bg: rgba(255, 51, 102, 0.14);
+      --cyan: #00e5ff;
+      --purple: #c084fc;
+      --mono: "JetBrains Mono", "Cascadia Code", "Consolas", monospace;
+      --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background-color: var(--bg-primary);
+      color: var(--text-main);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+
+    .sticky-top-frame {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: linear-gradient(180deg, #0f172a 0%, #0b1120 100%);
+      border-bottom: 1px solid var(--border);
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.5);
+    }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 24px;
+      background: linear-gradient(90deg, #0f172a 0%, #131c31 100%);
+      border-bottom: 1px solid rgba(30, 41, 59, 0.85);
+    }
+
+    .sticky-subbar {
+      max-width: 2440px;
+      margin: 0 auto;
+      padding: 6px 24px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .brand { display: flex; align-items: center; gap: 14px; }
+    .brand-logo {
+      width: 38px; height: 38px;
+      display: flex; align-items: center; justify-content: center;
+      filter: drop-shadow(0 0 8px rgba(2, 132, 199, 0.45));
+    }
+    .brand-title h1 { font-size: 17px; font-weight: 700; letter-spacing: -0.3px; }
+    .brand-sub { font-size: 11.5px; color: var(--text-muted); font-family: var(--mono); }
+
+    .topbar-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+    .badge {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: 999px;
+      font-size: 11.5px; font-weight: 600; font-family: var(--mono);
+      border: 1px solid transparent;
+    }
+    .badge-green { background: var(--green-bg); color: #34d399; border-color: rgba(16, 185, 129, 0.35); }
+    .badge-red { background: var(--red-bg); color: #f87171; border-color: rgba(239, 68, 68, 0.35); }
+    .badge-amber { background: var(--amber-bg); color: #fbbf24; border-color: rgba(245, 158, 11, 0.35); }
+    .badge-blue { background: rgba(56, 189, 248, 0.14); color: var(--accent); border-color: rgba(56, 189, 248, 0.35); }
+    .badge-purple { background: rgba(168, 85, 247, 0.16); color: #c084fc; border-color: rgba(168, 85, 247, 0.35); }
+
+    .term-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 12px; border-radius: 6px;
+      font-family: var(--mono); font-size: 11.5px; font-weight: 700; letter-spacing: 0.3px;
+    }
+    .term-pill-green {
+      border: 1px solid rgba(0, 255, 136, 0.45);
+      background: rgba(0, 255, 136, 0.08);
+      color: #00ff88;
+      box-shadow: 0 0 10px rgba(0, 255, 136, 0.15);
+    }
+    .term-pill-red {
+      border: 1px solid rgba(255, 51, 102, 0.45);
+      background: rgba(255, 51, 102, 0.08);
+      color: #ff3366;
+    }
+    .term-dot { width: 7px; height: 7px; border-radius: 50%; background-color: currentColor; }
+    .pulse-dot { animation: pulseGlow 1.8s infinite; }
+    @keyframes pulseGlow {
+      0% { transform: scale(0.95); opacity: 0.85; }
+      50% { transform: scale(1.2); opacity: 1; }
+      100% { transform: scale(0.95); opacity: 0.85; }
+    }
+
+    .term-clock-pill {
+      display: flex; align-items: center; gap: 8px;
+      background: rgba(15, 23, 42, 0.75);
+      border: 1px solid #1e293b; border-radius: 6px;
+      padding: 5px 12px; font-family: var(--mono); font-size: 11.5px; color: #38bdf8;
+    }
+
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 7px 14px; border-radius: 6px; font-size: 12.5px; font-weight: 600;
+      cursor: pointer; border: 1px solid var(--border);
+      background: var(--bg-card-alt); color: var(--text-main);
+      transition: all 0.15s ease;
+    }
+    .btn:hover:not(:disabled) { border-color: var(--accent); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-start { background: #059669; border-color: #10b981; color: #fff; }
+    .btn-start:hover:not(:disabled) { background: #047857; }
+    .btn-stop { background: #dc2626; border-color: #ef4444; color: #fff; }
+    .btn-stop:hover:not(:disabled) { background: #b91c1c; }
+    .btn-primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: #0369a1; }
+
+    .panic-kill-btn {
+      background: rgba(220, 38, 38, 0.18);
+      border: 1px solid #ef4444;
+      color: #fca5a5;
+      padding: 4px 10px;
+      border-radius: 5px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .panic-kill-btn:hover { background: #dc2626; color: #fff; }
+
+    .checkbox-inline {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 12px; font-family: var(--mono); color: var(--text-muted);
+      cursor: pointer; user-select: none;
+    }
+
+    .nav-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+    .tab-btn {
+      padding: 5px 13px; border-radius: 6px; background: transparent;
+      border: 1px solid transparent; color: var(--text-muted);
+      font-weight: 600; font-size: 12.5px; cursor: pointer;
+    }
+    .tab-btn.active { background: var(--bg-card-alt); color: var(--accent); border-color: var(--border); }
+    .tab-pane { display: none; flex-direction: column; gap: 18px; }
+    .tab-pane.active { display: flex; }
+
+    .terminal-top-bar {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 8px; background: #0a0d18; border: 1px solid #182236;
+      border-radius: 8px; padding: 6px 12px;
+      font-family: var(--mono); font-size: 11.5px;
+    }
+    .ticker-item { display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap; }
+    .ticker-label { color: #94a3b8; font-size: 10.5px; }
+    .ticker-num { font-weight: 700; }
+    .ticker-white { color: #f8fafc; }
+    .ticker-green { color: #00ff88; }
+    .ticker-red { color: #ff3366; }
+    .ticker-cyan { color: #00e5ff; }
+    .ticker-gold { color: #ffb700; }
+    .ticker-sep { color: #334155; }
+
+    .container {
+      max-width: 2440px; margin: 0 auto;
+      padding: 18px 24px 48px;
+      display: flex; flex-direction: column; gap: 18px;
+    }
+
+    #toast-banner {
+      display: none; padding: 10px 14px; border-radius: 8px; font-weight: 500;
+      border: 1px solid var(--border); justify-content: space-between; align-items: center;
+      font-family: var(--mono); font-size: 12.5px;
+    }
+
+    .terminal-deck {
+      background: #06080e; border: 1px solid #161f33; border-radius: 10px;
+      padding: 12px; display: flex; flex-direction: column; gap: 12px;
+      box-shadow: 0 4px 24px rgba(0, 0, 0, 0.6);
+    }
+
+    .terminal-grid {
+      display: grid;
+      grid-template-columns: 430px minmax(0, 1fr) 360px;
+      gap: 12px;
+      min-height: 440px;
+    }
+    @media (max-width: 1400px) { .terminal-grid { grid-template-columns: 400px minmax(0, 1fr) 310px; } }
+    @media (max-width: 1120px) { .terminal-grid { grid-template-columns: 1fr; } }
+
+    .term-panel {
+      background: #0a0d18; border: 1px solid #161f33; border-radius: 8px;
+      overflow: hidden; display: flex; flex-direction: column;
+    }
+    .term-panel-header {
+      background: #0d1222; border-bottom: 1px solid #161f33;
+      padding: 8px 12px; font-family: var(--mono); font-size: 11.5px;
+      font-weight: 700; color: #cbd5e1; letter-spacing: 0.5px;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .term-hdr-sub { color: #64748b; font-size: 10px; font-weight: 600; }
+
+    .radar-table-wrap { overflow-y: auto; overflow-x: hidden; flex: 1; }
+    .radar-table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 11px; table-layout: auto; }
+    .radar-table th {
+      padding: 7px 6px; background: #090c16; color: #64748b; font-weight: 600;
+      border-bottom: 1px solid #151d2f; font-size: 9.5px; letter-spacing: 0.4px;
+      text-align: left; white-space: nowrap;
+    }
+    .radar-table td {
+      padding: 7px 6px; border-bottom: 1px solid rgba(22, 31, 51, 0.65); white-space: nowrap;
+      vertical-align: middle;
+    }
+    .radar-row { cursor: pointer; transition: background 0.12s; }
+    .radar-row:hover { background: rgba(30, 41, 59, 0.45); }
+    .radar-row.active { background: rgba(14, 165, 233, 0.12); border-left: 3px solid #00e5ff; }
+    .radar-ticker { font-weight: 700; color: #f8fafc; font-size: 11px; }
+    .radar-sub { color: #64748b; font-size: 9.5px; display: block; }
+    .radar-ba { display: flex; flex-direction: column; gap: 1px; font-size: 10px; line-height: 1.25; }
+    .radar-bid { color: #34d399; }
+    .radar-ask { color: #f87171; }
+
+    .bias-pill {
+      display: inline-block; padding: 2px 7px; border-radius: 4px;
+      font-size: 10px; font-weight: 700; font-family: var(--mono);
+    }
+    .bias-bull { background: rgba(0, 255, 136, 0.14); color: #00ff88; border: 1px solid rgba(0, 255, 136, 0.35); }
+    .bias-bear { background: rgba(255, 51, 102, 0.14); color: #ff3366; border: 1px solid rgba(255, 51, 102, 0.35); }
+    .bias-neutral { background: rgba(255, 183, 0, 0.14); color: #ffb700; border: 1px solid rgba(255, 183, 0, 0.35); }
+    .bias-any { background: rgba(0, 229, 255, 0.12); color: #00e5ff; border: 1px solid rgba(0, 229, 255, 0.3); }
+
+    /* Chart Panel */
+    .chart-panel-header {
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
+      padding: 8px 12px; background: #0d1222; border-bottom: 1px solid #161f33;
+      font-family: var(--mono); font-size: 11.5px;
+    }
+    .timeframe-group { display: flex; gap: 4px; }
+    .tf-btn {
+      background: #070a14; border: 1px solid #1e293b; color: #94a3b8;
+      padding: 3px 8px; border-radius: 4px; font-family: var(--mono); font-size: 11px;
+      cursor: pointer; font-weight: 700;
+    }
+    .tf-btn.active { background: rgba(56, 189, 248, 0.16); color: #38bdf8; border-color: #38bdf8; }
+    .chart-hud-overlay {
+      padding: 5px 12px; font-family: var(--mono); font-size: 11px; color: #94a3b8;
+      background: #080b14; border-bottom: 1px solid #131c2e;
+      display: flex; gap: 14px; flex-wrap: wrap;
+    }
+    .tv-chart-container { position: relative; flex: 1; min-height: 290px; background: #060911; }
+    #terminal-chart-canvas { width: 100%; height: 290px; display: block; }
+    .ha-regime-strip {
+      padding: 8px 12px; background: #080c16; border-top: 1px solid #161f33;
+      font-family: var(--mono); font-size: 11px;
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
+    }
+
+    /* Agent Mind Console */
+    .agent-console {
+      flex: 1; max-height: 410px; overflow-y: auto; padding: 10px 12px;
+      background: #060911; font-family: var(--mono); font-size: 11.5px;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .agent-line {
+      border-bottom: 1px solid rgba(22, 31, 51, 0.55); padding-bottom: 5px;
+      word-break: break-word;
+    }
+    .agent-ts { color: #64748b; margin-right: 6px; }
+    .ev-signal { color: #00ff88; font-weight: 700; }
+    .ev-reject { color: #ffb700; }
+    .ev-fill { color: #00e5ff; font-weight: 700; }
+    .ev-fvg { color: #c084fc; }
+    .ev-err { color: #ff3366; font-weight: 700; }
+    .ev-info { color: #cbd5e1; }
+
+    /* Cards & Grids */
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 16px; }
+    @media (max-width: 1100px) { .grid-3 { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: 10px; padding: 16px;
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .card-header {
+      display: flex; justify-content: space-between; align-items: center;
+      border-bottom: 1px solid rgba(36, 50, 75, 0.65); padding-bottom: 10px; gap: 8px; flex-wrap: wrap;
+    }
+    .card-title { font-size: 14px; font-weight: 700; color: #f8fafc; }
+
+    .kv-list { display: flex; flex-direction: column; gap: 6px; }
+    .kv-row {
+      display: flex; justify-content: space-between; align-items: center; gap: 12px;
+      padding: 5px 0; border-bottom: 1px dashed rgba(36, 50, 75, 0.45); font-size: 12.5px;
+    }
+    .kv-row:last-child { border-bottom: none; }
+    .kv-key { color: var(--text-muted); }
+    .kv-val { font-family: var(--mono); font-weight: 600; }
+
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td {
+      padding: 8px 9px; text-align: left;
+      border-bottom: 1px solid rgba(36, 50, 75, 0.55); font-family: var(--mono);
+    }
+    th {
+      color: var(--text-muted); font-weight: 600; text-transform: uppercase;
+      font-size: 10.5px; background: rgba(15, 23, 42, 0.5);
+    }
+
+    /* Daily Profit Calendar */
+    .pnl-cal-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr)) 104px;
+      gap: 6px;
+    }
+    .pnl-cal-dow {
+      font-family: var(--mono); font-size: 10.5px; font-weight: 700;
+      text-transform: uppercase; color: var(--text-muted); text-align: center; padding: 3px;
+    }
+    .pnl-cal-cell, .pnl-cal-week-cell {
+      min-height: 60px; border-radius: 6px;
+      border: 1px solid rgba(30, 41, 59, 0.78);
+      background: rgba(13, 18, 34, 0.72);
+      padding: 6px 8px; display: flex; flex-direction: column; justify-content: space-between;
+      font-family: var(--mono);
+    }
+    .pnl-cal-cell.outside { opacity: 0.28; }
+    .pnl-cal-cell.is-today { border-color: var(--accent); box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.65); }
+    .pnl-cal-week-cell { border-color: rgba(56, 189, 248, 0.25); background: rgba(10, 15, 28, 0.92); text-align: right; }
+    .pnl-cal-pnl { font-size: 12.5px; font-weight: 700; }
+    .pnl-cal-pnl.pos { color: #34d399; }
+    .pnl-cal-pnl.neg { color: #f87171; }
+    .pnl-cal-pnl.flat { color: #64748b; font-size: 11px; font-weight: 500; }
+    .pnl-cal-sub { font-size: 10px; color: var(--text-muted); }
+
+    /* Forms & Editors */
+    .form-section-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 16px;
+    }
+    .form-group { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+    .form-group label {
+      font-size: 11.5px; color: var(--text-muted); font-family: var(--mono);
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    }
+    .form-control {
+      background: var(--bg-input); border: 1px solid var(--border); border-radius: 6px;
+      padding: 7px 10px; color: var(--text-main); font-family: var(--mono); font-size: 12.5px; width: 100%;
+    }
+    .form-control:focus { outline: none; border-color: var(--accent); }
+    .cfg-current-pill {
+      color: var(--accent); font-size: 10.5px; font-weight: 600;
+      background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.25);
+      border-radius: 4px; padding: 1px 6px;
+    }
+    textarea.toml-editor {
+      width: 100%; min-height: 520px; background: #080c14; color: #e2e8f0;
+      border: 1px solid var(--border); border-radius: 8px; padding: 14px;
+      font-family: var(--mono); font-size: 12.5px; line-height: 1.55; resize: vertical;
+    }
+
+    .progress-bar {
+      width: 100%; height: 8px; background: #090d16; border-radius: 99px;
+      overflow: hidden; border: 1px solid var(--border);
+    }
+    .progress-fill {
+      height: 100%; background: linear-gradient(90deg, #0284c7, #ef4444); transition: width 0.25s ease;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="sticky-top-frame">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo" title="McSwain Trading Operations LLC">
+          <img src="/static/favicon.svg" alt="MTO" width="38" height="38" />
+        </div>
+        <div class="brand-title">
+          <h1>FVG + Doji Futures Bot &mdash; McSwain Trading Operations LLC</h1>
+          <div class="brand-sub">SPX &amp; QQQ Cash-Settled CME Futures (/MES, /ES, /MNQ, /NQ) &bull; HTF/LTF Heikin-Ashi Regime &bull; Schwab WebSockets</div>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <span id="term-status-pill" class="term-pill term-pill-red">
+          <span class="term-dot pulse-dot"></span>
+          <span id="term-status-text">STOPPED [PAPER] &bull; SCHWAB WS OFF</span>
+        </span>
+        <span id="session-phase-badge" class="badge badge-amber">SESSION: CHECKING</span>
+        <div class="term-clock-pill">
+          <span id="term-et-clock">--:--:-- ET</span>
+        </div>
+
+        <label class="checkbox-inline" title="Required explicit safety lock when starting in LIVE mode">
+          <input type="checkbox" id="confirm-live-checkbox" />
+          <span>--confirm-live</span>
+        </label>
+
+        <button id="btn-start-bot" class="btn btn-start" onclick="startBot()">&#9654; Start Bot</button>
+        <button id="btn-stop-bot" class="btn btn-stop" onclick="stopBot()" disabled>&#9632; Stop Bot</button>
+        <button class="btn" onclick="refreshOverview()">&#8635; Refresh</button>
+      </div>
+    </header>
+
+    <div class="sticky-subbar">
+      <nav class="nav-tabs">
+        <button class="tab-btn active" onclick="switchTab('overview', this)">1. Live Futures Telemetry &amp; FVG Radar</button>
+        <button class="tab-btn" onclick="switchTab('structured-config', this)">2. Structured Settings Editor (config.toml)</button>
+        <button class="tab-btn" onclick="switchTab('raw-toml', this)">3. Raw TOML Editor &amp; Validator</button>
+        <button class="tab-btn" onclick="switchTab('analytics', this)">4. Counterfactual Filter-Alpha &amp; Regime A/B Lab</button>
+      </nav>
+
+      <div class="terminal-top-bar">
+        <span class="ticker-item">
+          <span class="ticker-label">PORTFOLIO EQUITY:</span>
+          <span class="ticker-num ticker-white" id="kpi-equity">$10,000.00</span>
+        </span>
+        <span class="ticker-sep">|</span>
+        <span class="ticker-item">
+          <span class="ticker-label">ACTIVE CONTRACT:</span>
+          <span class="ticker-num ticker-cyan" id="kpi-active-contract">MES &rarr; MESH7</span>
+        </span>
+        <span class="ticker-sep">|</span>
+        <span class="ticker-item">
+          <span class="ticker-label">HTF REGIME:</span>
+          <span class="ticker-num ticker-gold" id="kpi-regime-state">NEUTRAL</span>
+        </span>
+        <span class="ticker-sep">|</span>
+        <span class="ticker-item">
+          <span class="ticker-label">DAY P&amp;L:</span>
+          <span class="ticker-num ticker-green" id="kpi-day-pnl">$0.00 (0.00%)</span>
+        </span>
+        <span class="ticker-sep">|</span>
+        <span class="ticker-item">
+          <span class="ticker-label">ACTIVE FVGs:</span>
+          <span class="ticker-num ticker-cyan" id="kpi-active-fvgs">0</span>
+        </span>
+        <span class="ticker-sep">|</span>
+        <span class="ticker-item">
+          <span class="ticker-label">WIN RATE:</span>
+          <span class="ticker-num ticker-gold" id="kpi-win-rate">0.0%</span>
+        </span>
+        <span class="ticker-sep">|</span>
+        <span class="ticker-item">
+          <span class="ticker-label">DRAWDOWN:</span>
+          <span class="ticker-num ticker-white" id="kpi-drawdown">0.00%</span>
+        </span>
+        <span class="ticker-sep">|</span>
+        <span class="ticker-item">
+          <span class="ticker-label">FILTER ALPHA:</span>
+          <span class="ticker-num ticker-green" id="kpi-filter-alpha">$0.00</span>
+        </span>
+        <span class="ticker-sep">|</span>
+        <span class="ticker-item">
+          <span class="ticker-label">UPTIME:</span>
+          <span class="ticker-num ticker-white" id="kpi-uptime">0s</span>
+        </span>
+      </div>
+    </div>
+  </div>
+
+  <main class="container">
+    <div id="toast-banner">
+      <span id="toast-message"></span>
+      <button class="btn" style="padding: 3px 8px;" onclick="hideToast()">Dismiss</button>
+    </div>
+
+    <!-- TAB 1: LIVE FUTURES TELEMETRY -->
+    <section id="tab-overview" class="tab-pane active">
+      <section class="terminal-deck">
+        <div class="terminal-grid">
+          <!-- Left: SPX & QQQ Futures Radar -->
+          <div class="term-panel">
+            <div class="term-panel-header">
+              <span>SPX &amp; QQQ CASH-SETTLED RADAR</span>
+              <span class="term-hdr-sub" id="radar-count-badge">4 CME CONTRACTS</span>
+            </div>
+            <div class="radar-table-wrap">
+              <table class="radar-table">
+                <thead>
+                  <tr>
+                    <th>ROOT / FRONT</th>
+                    <th>MARK</th>
+                    <th>BID / ASK</th>
+                    <th>REGIME</th>
+                    <th>FVGs</th>
+                  </tr>
+                </thead>
+                <tbody id="radar-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Center: Raw LTF Candlestick Chart + FVG Zones + HTF HA Regime Strip -->
+          <div class="term-panel">
+            <div class="chart-panel-header">
+              <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                <div class="timeframe-group">
+                  <button class="tf-btn active" onclick="setTimeframe('1M', this)">1M</button>
+                  <button class="tf-btn" onclick="setTimeframe('5M', this)">5M</button>
+                  <button class="tf-btn" onclick="setTimeframe('15M', this)">15M</button>
+                </div>
+                <span id="chart-symbol-display" style="font-weight:700; color:#f8fafc;">MES (CME) &bull; 1M RAW LTF</span>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span class="badge badge-blue" id="chart-source-badge">AWAITING SCHWAB WS</span>
+                <button class="btn" style="padding:3px 8px; font-size:11px;" onclick="reloadActiveCandles()">&#x21BB;</button>
+              </div>
+            </div>
+            <div id="chart-hud-overlay" class="chart-hud-overlay">
+              <span>Raw LTF OHLCV strictly isolated from synthetic HTF Heikin-Ashi prices.</span>
+            </div>
+            <div class="tv-chart-container">
+              <canvas id="terminal-chart-canvas"></canvas>
+            </div>
+            <div class="ha-regime-strip">
+              <span><strong>HTF HEIKIN-ASHI REGIME (ISOLATED):</strong> <span id="ha-strip-state" class="bias-pill bias-neutral">NEUTRAL</span></span>
+              <span>Body Ratio: <strong id="ha-strip-body">--</strong></span>
+              <span>Upper Wick: <strong id="ha-strip-uwick">--</strong></span>
+              <span>Lower Wick: <strong id="ha-strip-lwick">--</strong></span>
+              <span>HTF Bars: <strong id="ha-strip-bars">0</strong></span>
+            </div>
+          </div>
+
+          <!-- Right: Agent Mind Decision Stream -->
+          <div class="term-panel">
+            <div class="term-panel-header">
+              <span>AGENT MIND &bull; DECISION STREAM</span>
+              <span class="term-hdr-sub" id="sse-badge">CONNECTING SSE</span>
+            </div>
+            <div id="agent-mind-console" class="agent-console"></div>
+          </div>
+        </div>
+
+        <!-- Daily Profit Calendar -->
+        <div class="card">
+          <div class="card-header">
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+              <div class="card-title">Daily Profit Calendar (Net $PnL &mdash; EST/ET Rollover)</div>
+              <span class="badge badge-blue" id="cal-month-net-badge">Month: $0.00</span>
+            </div>
+            <div style="display:flex; gap:6px; align-items:center;">
+              <button class="btn" style="padding:3px 9px;" onclick="shiftCalendarMonth(-1)">&larr;</button>
+              <span id="cal-month-label" style="font-family:var(--mono); font-weight:700; min-width:110px; text-align:center;">--</span>
+              <button class="btn" style="padding:3px 9px;" onclick="shiftCalendarMonth(1)">&rarr;</button>
+              <button class="btn" style="padding:3px 9px; border-color:var(--accent); color:var(--accent);" onclick="resetCalendarToday()">Today</button>
+            </div>
+          </div>
+          <div id="daily-profit-calendar" class="pnl-cal-grid"></div>
+          <div class="grid-3" style="padding-top:6px; border-top:1px dashed rgba(36,50,75,0.5);">
+            <div class="kv-row" style="border-bottom:none;">
+              <span class="kv-key">Opening / Current Equity</span>
+              <span class="kv-val" id="cal-equity-open">$10,000.00 / $10,000.00</span>
+            </div>
+            <div class="kv-row" style="border-bottom:none;">
+              <span class="kv-key">High-Water Mark / Drawdown</span>
+              <span class="kv-val" id="cal-hwm-dd">$10,000.00 / 0.00%</span>
+            </div>
+            <div class="kv-row" style="border-bottom:none;">
+              <span class="kv-key">Cumulative Net PnL / Return</span>
+              <span class="kv-val" id="cal-cum-pnl">$0.00 (0.00%)</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Active Futures Positions & OCO Bracket Monitor -->
+        <div class="term-panel">
+          <div class="term-panel-header">
+            <span>ACTIVE FUTURES POSITIONS &amp; OCO BRACKET MONITOR</span>
+            <div style="display:flex; align-items:center; gap:12px;">
+              <span class="term-hdr-sub" id="open-pos-count">0 Open Positions</span>
+              <button class="panic-kill-btn" onclick="panicCloseAll()">&#x26A0; KILL SWITCH / FLATTEN ALL</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Order ID</th>
+                  <th>Contract</th>
+                  <th>Side</th>
+                  <th>Qty</th>
+                  <th>Entry</th>
+                  <th>Live Mark</th>
+                  <th>Stop-Loss</th>
+                  <th>Take-Profit</th>
+                  <th>Unrealized PnL</th>
+                </tr>
+              </thead>
+              <tbody id="positions-table-body">
+                <tr><td colspan="9" style="text-align:center; color:#64748b;">No open positions. Standby for FVG + Doji signal.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Recent Executed Fills & Counterfactual Shadow Signals -->
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Recent Executed Fills (ET-Rolled JSONL Logs)</div>
+            <span class="badge badge-blue" id="fills-count-badge">0 Fills</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time (ET)</th>
+                  <th>Order ID</th>
+                  <th>Contract</th>
+                  <th>Side</th>
+                  <th>Qty</th>
+                  <th>Fill Price</th>
+                  <th>Exit Reason</th>
+                  <th>Net PnL</th>
+                </tr>
+              </thead>
+              <tbody id="fills-table-body">
+                <tr><td colspan="8" style="color:#64748b;">No executed fills logged yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Counterfactual Shadow Signals (Blocked by Regime / Risk)</div>
+            <span class="badge badge-purple" id="cf-count-badge">0 Shadow Signals</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Signal Time</th>
+                  <th>Symbol</th>
+                  <th>Side</th>
+                  <th>Rejection Gate</th>
+                  <th>Exit</th>
+                  <th>MFE / MAE</th>
+                  <th>Hypothetical PnL</th>
+                </tr>
+              </thead>
+              <tbody id="cf-table-body">
+                <tr><td colspan="7" style="color:#64748b;">No resolved counterfactual trades in data/ yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3 Operational Status Cards -->
+      <div class="grid-3">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">FVG + Doji &amp; HTF HA Regime Profile</div>
+            <span class="badge badge-blue" id="card-regime-mode-badge">HTF_HA</span>
+          </div>
+          <div class="kv-list">
+            <div class="kv-row"><span class="kv-key">Cash-Settled Universe</span><span class="kv-val" id="prof-universe" style="color:var(--accent);">MES, ES, MNQ, NQ (CME)</span></div>
+            <div class="kv-row"><span class="kv-key">Timeframe Pairing</span><span class="kv-val" id="prof-tf">1m LTF / 5m HTF</span></div>
+            <div class="kv-row"><span class="kv-key">Min FVG / Max Age</span><span class="kv-val" id="prof-fvg">2 ticks / 30 bars</span></div>
+            <div class="kv-row"><span class="kv-key">Doji Body / R:R</span><span class="kv-val" id="prof-doji">&le;0.15 / 2.0R</span></div>
+            <div class="kv-row"><span class="kv-key">HA Body / Opp. Wick</span><span class="kv-val" id="prof-ha">&ge;0.35 / &le;0.25</span></div>
+            <div class="kv-row"><span class="kv-key">Dynamic Exits</span><span class="kv-val" id="prof-exits" style="color:var(--green);">BE 1.0R &bull; Trail 1.25R/6t &bull; HA Flip</span></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">CME Session &amp; Risk Guardrails</div>
+            <span class="badge badge-green" id="card-kill-badge">ARMED</span>
+          </div>
+          <div class="kv-list">
+            <div class="kv-row"><span class="kv-key">RTH Entry Window</span><span class="kv-val" id="risk-window">09:30 &ndash; 15:45 ET</span></div>
+            <div class="kv-row"><span class="kv-key">CME Auto-Flatten</span><span class="kv-val" id="risk-flatten">16:45 ET (pre-17:00 halt)</span></div>
+            <div class="kv-row"><span class="kv-key">Sizing / Risk Cap</span><span class="kv-val" id="risk-sizing">RISK_USD / $100</span></div>
+            <div class="kv-row"><span class="kv-key">Consecutive Losses</span><span class="kv-val" id="risk-consec">0 / 3</span></div>
+            <div class="kv-row"><span class="kv-key">Daily Loss Budget Used</span><span class="kv-val" id="risk-loss-used">$0.00 / $300.00</span></div>
+          </div>
+          <div class="progress-bar"><div id="kill-progress-fill" class="progress-fill" style="width:0%;"></div></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Schwab WebSocket Market Data Health</div>
+            <span class="badge badge-blue" id="card-broker-badge">PAPER</span>
+          </div>
+          <div class="kv-list">
+            <div class="kv-row"><span class="kv-key">WebSocket Services</span><span class="kv-val" style="color:var(--green);">LEVELONE_FUTURES &amp; CHART_FUTURES</span></div>
+            <div class="kv-row"><span class="kv-key">OAuth Credentials (.env)</span><span class="kv-val" id="schwab-creds">CHECKING</span></div>
+            <div class="kv-row"><span class="kv-key">Schwab Token DB</span><span class="kv-val" id="schwab-tokens">CHECKING</span></div>
+            <div class="kv-row"><span class="kv-key">Feed Staleness Limit</span><span class="kv-val" id="schwab-stale">5.0s (No Mock Data)</span></div>
+            <div class="kv-row"><span class="kv-key">ET Log Rollover</span><span class="kv-val" id="log-rollover">logs/trades_YYYY-MM-DD.jsonl</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: STRUCTURED SETTINGS EDITOR -->
+    <section id="tab-structured-config" class="tab-pane">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">Structured Settings Editor (config.toml)</div>
+          <button class="btn btn-primary" onclick="saveStructuredConfig()">&#128190; Validate &amp; Save config.toml</button>
+        </div>
+
+        <div class="form-section-grid">
+          <div class="card" style="background:var(--bg-card-alt);">
+            <div class="card-title">[contract] SPX &amp; QQQ Universe</div>
+            <div class="form-group">
+              <label><span>contract.active_symbol</span><span class="cfg-current-pill" id="cur-contract-active_symbol">{{ cfg.contract.active_symbol }}</span></label>
+              <select id="cfg-contract-active_symbol" class="form-control">
+                {% for sym in cfg.contract.symbol.keys() %}
+                <option value="{{ sym }}" {% if cfg.contract.active_symbol == sym %}selected{% endif %}>{{ sym }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="form-group">
+              <label><span>contract.roll_days_before_expiry</span><span class="cfg-current-pill" id="cur-contract-roll_days_before_expiry">{{ cfg.contract.roll_days_before_expiry }}</span></label>
+              <input type="number" id="cfg-contract-roll_days_before_expiry" class="form-control" value="{{ cfg.contract.roll_days_before_expiry }}" />
+            </div>
+            <div class="form-group">
+              <label><span>contract.commission_per_side_usd</span><span class="cfg-current-pill" id="cur-contract-commission_per_side_usd">{{ cfg.contract.commission_per_side_usd }}</span></label>
+              <input type="number" step="0.01" id="cfg-contract-commission_per_side_usd" class="form-control" value="{{ cfg.contract.commission_per_side_usd }}" />
+            </div>
+            <div class="form-group">
+              <label><span>contract.slippage_ticks</span><span class="cfg-current-pill" id="cur-contract-slippage_ticks">{{ cfg.contract.slippage_ticks }}</span></label>
+              <input type="number" id="cfg-contract-slippage_ticks" class="form-control" value="{{ cfg.contract.slippage_ticks }}" />
+            </div>
+          </div>
+
+          <div class="card" style="background:var(--bg-card-alt);">
+            <div class="card-title">[strategy] FVG + Doji Rules</div>
+            <div class="form-group">
+              <label><span>strategy.ltf_minutes</span><span class="cfg-current-pill" id="cur-strategy-ltf_minutes">{{ cfg.strategy.ltf_minutes }}</span></label>
+              <input type="number" id="cfg-strategy-ltf_minutes" class="form-control" value="{{ cfg.strategy.ltf_minutes }}" />
+            </div>
+            <div class="form-group">
+              <label><span>strategy.min_fvg_ticks</span><span class="cfg-current-pill" id="cur-strategy-min_fvg_ticks">{{ cfg.strategy.min_fvg_ticks }}</span></label>
+              <input type="number" id="cfg-strategy-min_fvg_ticks" class="form-control" value="{{ cfg.strategy.min_fvg_ticks }}" />
+            </div>
+            <div class="form-group">
+              <label><span>strategy.max_fvg_age_bars</span><span class="cfg-current-pill" id="cur-strategy-max_fvg_age_bars">{{ cfg.strategy.max_fvg_age_bars }}</span></label>
+              <input type="number" id="cfg-strategy-max_fvg_age_bars" class="form-control" value="{{ cfg.strategy.max_fvg_age_bars }}" />
+            </div>
+            <div class="form-group">
+              <label><span>strategy.doji_body_ratio</span><span class="cfg-current-pill" id="cur-strategy-doji_body_ratio">{{ cfg.strategy.doji_body_ratio }}</span></label>
+              <input type="number" step="0.01" id="cfg-strategy-doji_body_ratio" class="form-control" value="{{ cfg.strategy.doji_body_ratio }}" />
+            </div>
+            <div class="form-group">
+              <label><span>strategy.risk_reward</span><span class="cfg-current-pill" id="cur-strategy-risk_reward">{{ cfg.strategy.risk_reward }}</span></label>
+              <input type="number" step="0.1" id="cfg-strategy-risk_reward" class="form-control" value="{{ cfg.strategy.risk_reward }}" />
+            </div>
+            <div class="form-group">
+              <label><span>strategy.min_stop_ticks / max_stop_ticks</span><span class="cfg-current-pill">{{ cfg.strategy.min_stop_ticks }} / {{ cfg.strategy.max_stop_ticks }}</span></label>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                <input type="number" id="cfg-strategy-min_stop_ticks" class="form-control" value="{{ cfg.strategy.min_stop_ticks }}" />
+                <input type="number" id="cfg-strategy-max_stop_ticks" class="form-control" value="{{ cfg.strategy.max_stop_ticks }}" />
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="background:var(--bg-card-alt);">
+            <div class="card-title">[regime] HTF Heikin-Ashi &amp; EMA</div>
+            <div class="form-group">
+              <label><span>regime.mode</span><span class="cfg-current-pill" id="cur-regime-mode">{{ cfg.regime.mode }}</span></label>
+              <select id="cfg-regime-mode" class="form-control">
+                {% for m in ["NONE", "EMA", "HTF_HA", "HTF_HA_EMA"] %}
+                <option value="{{ m }}" {% if cfg.regime.mode == m %}selected{% endif %}>{{ m }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div class="form-group">
+              <label><span>regime.htf_minutes</span><span class="cfg-current-pill" id="cur-regime-htf_minutes">{{ cfg.regime.htf_minutes }}</span></label>
+              <input type="number" id="cfg-regime-htf_minutes" class="form-control" value="{{ cfg.regime.htf_minutes }}" />
+            </div>
+            <div class="form-group">
+              <label><span>regime.ha_warmup_bars</span><span class="cfg-current-pill" id="cur-regime-ha_warmup_bars">{{ cfg.regime.ha_warmup_bars }}</span></label>
+              <input type="number" id="cfg-regime-ha_warmup_bars" class="form-control" value="{{ cfg.regime.ha_warmup_bars }}" />
+            </div>
+            <div class="form-group">
+              <label><span>regime.ha_min_body_ratio</span><span class="cfg-current-pill" id="cur-regime-ha_min_body_ratio">{{ cfg.regime.ha_min_body_ratio }}</span></label>
+              <input type="number" step="0.05" id="cfg-regime-ha_min_body_ratio" class="form-control" value="{{ cfg.regime.ha_min_body_ratio }}" />
+            </div>
+            <div class="form-group">
+              <label><span>regime.ha_max_opposing_wick_ratio</span><span class="cfg-current-pill" id="cur-regime-ha_max_opposing_wick_ratio">{{ cfg.regime.ha_max_opposing_wick_ratio }}</span></label>
+              <input type="number" step="0.05" id="cfg-regime-ha_max_opposing_wick_ratio" class="form-control" value="{{ cfg.regime.ha_max_opposing_wick_ratio }}" />
+            </div>
+            <div class="form-group">
+              <label><span>regime.ema_filter_period</span><span class="cfg-current-pill" id="cur-regime-ema_filter_period">{{ cfg.regime.ema_filter_period }}</span></label>
+              <input type="number" id="cfg-regime-ema_filter_period" class="form-control" value="{{ cfg.regime.ema_filter_period }}" />
+            </div>
+          </div>
+
+          <div class="card" style="background:var(--bg-card-alt);">
+            <div class="card-title">[risk] &amp; [broker] Guardrails</div>
+            <div class="form-group">
+              <label><span>broker.execution_mode</span><span class="cfg-current-pill" id="cur-broker-execution_mode">{{ cfg.broker.execution_mode }}</span></label>
+              <select id="cfg-broker-execution_mode" class="form-control">
+                <option value="paper" {% if cfg.broker.execution_mode == "paper" %}selected{% endif %}>paper</option>
+                <option value="live" {% if cfg.broker.execution_mode == "live" %}selected{% endif %}>live</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label><span>broker.paper_starting_balance_usd</span><span class="cfg-current-pill" id="cur-broker-paper_starting_balance_usd">{{ cfg.broker.paper_starting_balance_usd }}</span></label>
+              <input type="number" step="500" id="cfg-broker-paper_starting_balance_usd" class="form-control" value="{{ cfg.broker.paper_starting_balance_usd }}" />
+            </div>
+            <div class="form-group">
+              <label><span>risk.sizing_mode</span><span class="cfg-current-pill" id="cur-risk-sizing_mode">{{ cfg.risk.sizing_mode }}</span></label>
+              <select id="cfg-risk-sizing_mode" class="form-control">
+                <option value="RISK_USD" {% if cfg.risk.sizing_mode == "RISK_USD" %}selected{% endif %}>RISK_USD</option>
+                <option value="FIXED" {% if cfg.risk.sizing_mode == "FIXED" %}selected{% endif %}>FIXED</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label><span>risk.risk_per_trade_usd</span><span class="cfg-current-pill" id="cur-risk-risk_per_trade_usd">{{ cfg.risk.risk_per_trade_usd }}</span></label>
+              <input type="number" step="10" id="cfg-risk-risk_per_trade_usd" class="form-control" value="{{ cfg.risk.risk_per_trade_usd }}" />
+            </div>
+            <div class="form-group">
+              <label><span>risk.max_daily_loss_usd</span><span class="cfg-current-pill" id="cur-risk-max_daily_loss_usd">{{ cfg.risk.max_daily_loss_usd }}</span></label>
+              <input type="number" step="25" id="cfg-risk-max_daily_loss_usd" class="form-control" value="{{ cfg.risk.max_daily_loss_usd }}" />
+            </div>
+            <div class="form-group">
+              <label><span>risk.max_consecutive_losses</span><span class="cfg-current-pill" id="cur-risk-max_consecutive_losses">{{ cfg.risk.max_consecutive_losses }}</span></label>
+              <input type="number" id="cfg-risk-max_consecutive_losses" class="form-control" value="{{ cfg.risk.max_consecutive_losses }}" />
+            </div>
+            <div class="form-group">
+              <label><span>risk.session_start_et / session_end_et / auto_flatten_et</span></label>
+              <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px;">
+                <input type="text" id="cfg-risk-session_start_et" class="form-control" value="{{ cfg.risk.session_start_et }}" />
+                <input type="text" id="cfg-risk-session_end_et" class="form-control" value="{{ cfg.risk.session_end_et }}" />
+                <input type="text" id="cfg-risk-auto_flatten_et" class="form-control" value="{{ cfg.risk.auto_flatten_et }}" />
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="background:var(--bg-card-alt);">
+            <div class="card-title">[exit] Dynamic Exit Controls</div>
+            <div class="form-group">
+              <label><span>exit.breakeven_enabled / trigger_r / offset_ticks</span><span class="cfg-current-pill">{{ cfg.exit.breakeven_enabled }} / {{ cfg.exit.breakeven_trigger_r }}R / +{{ cfg.exit.breakeven_offset_ticks }}t</span></label>
+              <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px;">
+                <select id="cfg-exit-breakeven_enabled" class="form-control">
+                  <option value="true" {% if cfg.exit.breakeven_enabled %}selected{% endif %}>true</option>
+                  <option value="false" {% if not cfg.exit.breakeven_enabled %}selected{% endif %}>false</option>
+                </select>
+                <input type="number" step="0.1" id="cfg-exit-breakeven_trigger_r" class="form-control" value="{{ cfg.exit.breakeven_trigger_r }}" />
+                <input type="number" id="cfg-exit-breakeven_offset_ticks" class="form-control" value="{{ cfg.exit.breakeven_offset_ticks }}" />
+              </div>
+            </div>
+            <div class="form-group">
+              <label><span>exit.trailing_stop_enabled / activation_r / distance_ticks</span><span class="cfg-current-pill">{{ cfg.exit.trailing_stop_enabled }} / {{ cfg.exit.trailing_activation_r }}R / {{ cfg.exit.trailing_distance_ticks }}t</span></label>
+              <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px;">
+                <select id="cfg-exit-trailing_stop_enabled" class="form-control">
+                  <option value="true" {% if cfg.exit.trailing_stop_enabled %}selected{% endif %}>true</option>
+                  <option value="false" {% if not cfg.exit.trailing_stop_enabled %}selected{% endif %}>false</option>
+                </select>
+                <input type="number" step="0.1" id="cfg-exit-trailing_activation_r" class="form-control" value="{{ cfg.exit.trailing_activation_r }}" />
+                <input type="number" id="cfg-exit-trailing_distance_ticks" class="form-control" value="{{ cfg.exit.trailing_distance_ticks }}" />
+              </div>
+            </div>
+            <div class="form-group">
+              <label><span>exit.exit_on_regime_flip / exit_on_regime_neutral</span><span class="cfg-current-pill">{{ cfg.exit.exit_on_regime_flip }} / {{ cfg.exit.exit_on_regime_neutral }}</span></label>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+                <select id="cfg-exit-exit_on_regime_flip" class="form-control">
+                  <option value="true" {% if cfg.exit.exit_on_regime_flip %}selected{% endif %}>true</option>
+                  <option value="false" {% if not cfg.exit.exit_on_regime_flip %}selected{% endif %}>false</option>
+                </select>
+                <select id="cfg-exit-exit_on_regime_neutral" class="form-control">
+                  <option value="true" {% if cfg.exit.exit_on_regime_neutral %}selected{% endif %}>true</option>
+                  <option value="false" {% if not cfg.exit.exit_on_regime_neutral %}selected{% endif %}>false</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-group">
+              <label><span>exit.hard_daily_loss_flatten</span><span class="cfg-current-pill">{{ cfg.exit.hard_daily_loss_flatten }}</span></label>
+              <select id="cfg-exit-hard_daily_loss_flatten" class="form-control">
+                <option value="true" {% if cfg.exit.hard_daily_loss_flatten %}selected{% endif %}>true</option>
+                <option value="false" {% if not cfg.exit.hard_daily_loss_flatten %}selected{% endif %}>false</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: RAW TOML EDITOR -->
+    <section id="tab-raw-toml" class="tab-pane">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">Raw TOML Editor &amp; Pydantic Validator (config.toml)</div>
+          <div style="display:flex; gap:8px;">
+            <button class="btn" onclick="reloadRawToml()">&#8635; Reload from Disk</button>
+            <button class="btn btn-primary" onclick="saveRawToml()">&#128190; Validate &amp; Save Raw TOML</button>
+          </div>
+        </div>
+        <textarea id="raw-toml-editor" class="toml-editor">{{ raw_toml }}</textarea>
+      </div>
+    </section>
+
+    <!-- TAB 4: COUNTERFACTUAL FILTER-ALPHA & REGIME A/B LAB -->
+    <section id="tab-analytics" class="tab-pane">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Counterfactual Filter-Alpha Breakdown (data/)</div>
+            <span class="badge badge-green" id="cf-alpha-badge">Filter Value Added: $0.00</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Rejection Gate</th>
+                  <th>Blocked Count</th>
+                  <th>Shadow Win Rate</th>
+                  <th>Shadow Net PnL</th>
+                  <th>Filter Value Added</th>
+                </tr>
+              </thead>
+              <tbody id="cf-breakdown-body">
+                <tr><td colspan="5" style="color:#64748b;">No counterfactual records in data/ yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">Event-Driven Backtest &amp; 4-Way RegimeMode A/B Runner</div>
+          </div>
+          <div class="form-group">
+            <label><span>Historical CSV / Parquet File Path (Real CME Data)</span></label>
+            <input type="text" id="bt-data-path" class="form-control" placeholder="data/mes_1m.parquet" />
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <select id="bt-symbol-select" class="form-control" style="max-width:160px;">
+              {% for sym in cfg.contract.symbol.keys() %}
+              <option value="{{ sym }}" {% if cfg.contract.active_symbol == sym %}selected{% endif %}>{{ sym }}</option>
+              {% endfor %}
+            </select>
+            <button class="btn btn-primary" onclick="runBacktest(false)">&#9654; Run Single Backtest</button>
+            <button class="btn btn-start" onclick="runBacktest(true)">&#9889; Run 4-Way Regime A/B Sweep</button>
+          </div>
+          <div id="bt-datasets-hint" style="font-family:var(--mono); font-size:11px; color:var(--text-muted);"></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Regime Mode</th>
+                  <th>Trades</th>
+                  <th>Win Rate</th>
+                  <th>Profit Factor</th>
+                  <th>Net PnL</th>
+                  <th>Max DD</th>
+                  <th>Expectancy</th>
+                  <th>Filter Alpha</th>
+                </tr>
+              </thead>
+              <tbody id="ab-results-body">
+                <tr><td colspan="8" style="color:#64748b;">Run a backtest or A/B sweep on a local CSV/Parquet dataset.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let currentOverview = {{ overview | tojson }};
+    let selectedSymbol = currentOverview?.status?.active_root || "MES";
+    let selectedTimeframe = "1M";
+    let lastLiveBarsCount = -1;
+    let calDate = new Date();
+    let sseSource = null;
+
+    function fmtUsd(val) {
+      const n = Number(val || 0);
+      const sign = n > 0 ? "+" : n < 0 ? "-" : "";
+      return `${sign}$${Math.abs(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    }
+
+    function fmtPx(val) {
+      if (val === null || val === undefined || val === "") return "--";
+      return Number(val).toFixed(2);
+    }
+
+    function showToast(msg, isError = false) {
+      const banner = document.getElementById("toast-banner");
+      const text = document.getElementById("toast-message");
+      banner.style.display = "flex";
+      banner.style.background = isError ? "rgba(255, 51, 102, 0.14)" : "rgba(0, 255, 136, 0.10)";
+      banner.style.borderColor = isError ? "#ff3366" : "#00ff88";
+      banner.style.color = isError ? "#fca5a5" : "#6ee7b7";
+      text.textContent = msg;
+    }
+
+    function hideToast() {
+      document.getElementById("toast-banner").style.display = "none";
+    }
+
+    function switchTab(tabId, btn) {
+      document.querySelectorAll(".tab-pane").forEach(el => el.classList.remove("active"));
+      document.querySelectorAll(".tab-btn").forEach(el => el.classList.remove("active"));
+      document.getElementById(`tab-${tabId}`).classList.add("active");
+      if (btn) btn.classList.add("active");
+    }
+
+    function regimeBadgeClass(state) {
+      if (state === "BULLISH") return "bias-bull";
+      if (state === "BEARISH") return "bias-bear";
+      if (state === "ANY") return "bias-any";
+      return "bias-neutral";
+    }
+
+    function renderOverview(data) {
+      currentOverview = data;
+      const st = data.status || {};
+      const kpi = data.kpi || {};
+      const cfg = data.config || {};
+      const reg = data.regime || {};
+
+      // Topbar status pill
+      const pill = document.getElementById("term-status-pill");
+      const pillText = document.getElementById("term-status-text");
+      const modeTag = (st.execution_mode || "paper").toUpperCase();
+      pill.className = `term-pill ${st.running ? "term-pill-green" : "term-pill-red"}`;
+      pillText.textContent = `${st.running ? "RUNNING" : "STOPPED"} [${modeTag}] • ${st.running ? "SCHWAB WS LIVE" : "SCHWAB WS OFF"}`;
+
+      const sessBadge = document.getElementById("session-phase-badge");
+      sessBadge.className = `badge badge-${st.session_badge || "amber"}`;
+      sessBadge.textContent = st.session_phase || "SESSION";
+      document.getElementById("term-et-clock").textContent = st.clock_time_et || "--:--:-- ET";
+
+      document.getElementById("btn-start-bot").disabled = !!st.running;
+      document.getElementById("btn-stop-bot").disabled = !st.running;
+
+      // KPI Strip
+      const eq = Number(kpi.account_equity_usd ?? kpi.starting_balance_usd ?? 10000);
+      const startBal = Number(kpi.starting_balance_usd ?? 10000);
+      const hwm = Number(kpi.high_water_mark_usd ?? eq);
+      const ddPct = Number(kpi.drawdown_pct ?? 0);
+      const dayRet = Number(kpi.day_return_pct ?? 0);
+      const cumPnl = Number(kpi.cumulative_pnl_usd ?? 0);
+      const cumRet = Number(kpi.cumulative_return_pct ?? 0);
+
+      document.getElementById("kpi-equity").textContent = `$${eq.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      document.getElementById("kpi-active-contract").textContent = `${st.active_root || "MES"} → ${st.resolved_symbol || "--"}`;
+      const regEl = document.getElementById("kpi-regime-state");
+      regEl.textContent = reg.state || "NEUTRAL";
+      regEl.className = `ticker-num ${reg.state === "BULLISH" ? "ticker-green" : reg.state === "BEARISH" ? "ticker-red" : "ticker-gold"}`;
+
+      const pnlEl = document.getElementById("kpi-day-pnl");
+      pnlEl.textContent = `${fmtUsd(kpi.day_pnl_usd)} (${dayRet >= 0 ? "+" : ""}${dayRet.toFixed(2)}%)`;
+      pnlEl.className = `ticker-num ${kpi.day_pnl_usd > 0 ? "ticker-green" : kpi.day_pnl_usd < 0 ? "ticker-red" : "ticker-white"}`;
+
+      document.getElementById("kpi-active-fvgs").textContent = String(kpi.active_fvg_count ?? 0);
+      document.getElementById("kpi-win-rate").textContent = `${(kpi.win_rate_pct ?? 0).toFixed(1)}%`;
+      document.getElementById("kpi-drawdown").textContent = `${ddPct.toFixed(2)}%`;
+
+      document.getElementById("cal-equity-open").textContent = `$${startBal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / $${eq.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      document.getElementById("cal-hwm-dd").textContent = `$${hwm.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / ${ddPct.toFixed(2)}%`;
+      const cumEl = document.getElementById("cal-cum-pnl");
+      cumEl.textContent = `${fmtUsd(cumPnl)} (${cumRet >= 0 ? "+" : ""}${cumRet.toFixed(2)}%)`;
+      cumEl.style.color = cumPnl > 0 ? "#34d399" : cumPnl < 0 ? "#f87171" : "#f1f5f9";
+
+      const alphaEl = document.getElementById("kpi-filter-alpha");
+      alphaEl.textContent = fmtUsd(kpi.filter_value_added_usd);
+      alphaEl.className = `ticker-num ${(kpi.filter_value_added_usd || 0) >= 0 ? "ticker-green" : "ticker-red"}`;
+      document.getElementById("kpi-uptime").textContent = `${st.uptime_seconds || 0}s`;
+
+      // Radar Table (MES, ES, MNQ, NQ)
+      const radarBody = document.getElementById("radar-table-body");
+      const radar = data.radar || [];
+      document.getElementById("radar-count-badge").textContent = `${radar.length} CME CONTRACTS`;
+      radarBody.innerHTML = radar.map(r => {
+        const isSel = r.root === selectedSymbol;
+        const bidStr = r.bid != null ? fmtPx(r.bid) : "--";
+        const askStr = r.ask != null ? fmtPx(r.ask) : "--";
+        return `
+          <tr class="radar-row ${isSel ? "active" : ""}" onclick="selectRadarSymbol('${r.root}')">
+            <td>
+              <span class="radar-ticker">${r.root} &rarr; ${r.resolved_symbol}</span>
+              <span class="radar-sub">$${r.point_value}/pt &bull; $${r.tick_value_usd}/t</span>
+            </td>
+            <td style="font-weight:700;">${fmtPx(r.mark)}</td>
+            <td>
+              <div class="radar-ba">
+                <span class="radar-bid">B ${bidStr}</span>
+                <span class="radar-ask">A ${askStr}</span>
+              </div>
+            </td>
+            <td><span class="bias-pill ${regimeBadgeClass(r.regime_state)}">${r.regime_state}</span></td>
+            <td style="text-align:center; color:#00e5ff; font-weight:700;">${r.active_fvg_count}</td>
+          </tr>
+        `;
+      }).join("");
+
+      // HTF HA Regime Strip
+      const haStateEl = document.getElementById("ha-strip-state");
+      haStateEl.textContent = reg.state || "NEUTRAL";
+      haStateEl.className = `bias-pill ${regimeBadgeClass(reg.state)}`;
+      document.getElementById("ha-strip-body").textContent = reg.ha_body_ratio != null ? `${(reg.ha_body_ratio * 100).toFixed(1)}%` : "--";
+      document.getElementById("ha-strip-uwick").textContent = reg.ha_upper_wick_ratio != null ? `${(reg.ha_upper_wick_ratio * 100).toFixed(1)}%` : "--";
+      document.getElementById("ha-strip-lwick").textContent = reg.ha_lower_wick_ratio != null ? `${(reg.ha_lower_wick_ratio * 100).toFixed(1)}%` : "--";
+      document.getElementById("ha-strip-bars").textContent = String(reg.htf_bars_seen ?? 0);
+
+      // Agent Mind Console
+      const consoleEl = document.getElementById("agent-mind-console");
+      const events = (data.events || []).slice().reverse();
+      consoleEl.innerHTML = events.length ? events.map(ev => {
+        let cls = "ev-info";
+        if (ev.event_type.includes("signal_triggered")) cls = "ev-signal";
+        else if (ev.event_type.includes("rejected")) cls = "ev-reject";
+        else if (ev.event_type.includes("fill")) cls = "ev-fill";
+        else if (ev.event_type.includes("fvg") || ev.event_type.includes("regime")) cls = "ev-fvg";
+        else if (ev.event_type.includes("error") || ev.event_type.includes("panic")) cls = "ev-err";
+        const detail = Object.entries(ev.payload || {}).map(([k, v]) => `${k}=${v}`).join(" ");
+        return `<div class="agent-line"><span class="agent-ts">${ev.time_et}</span><span class="${cls}">[${ev.event_type.toUpperCase()}]</span> ${detail}</div>`;
+      }).join("") : `<div style="color:#64748b;">No events recorded yet.</div>`;
+
+      // Positions Table
+      const posBody = document.getElementById("positions-table-body");
+      const positions = data.positions || [];
+      document.getElementById("open-pos-count").textContent = `${positions.length} Open Position(s)`;
+      posBody.innerHTML = positions.length ? positions.map(p => `
+        <tr>
+          <td>${p.order_id}</td>
+          <td style="color:var(--accent); font-weight:700;">${p.symbol}</td>
+          <td><span class="bias-pill ${p.side === "BUY" ? "bias-bull" : "bias-bear"}">${p.side}</span></td>
+          <td>${p.quantity}</td>
+          <td>${fmtPx(p.entry_price)}</td>
+          <td>${fmtPx(p.mark_price)}</td>
+          <td style="color:#f87171;">${fmtPx(p.stop_loss)} ${p.trailing_armed ? '<span class="bias-pill bias-any">TRAIL</span>' : (p.breakeven_armed ? '<span class="bias-pill bias-bull">BE</span>' : '')}</td>
+          <td style="color:#34d399;">${fmtPx(p.take_profit)}</td>
+          <td style="font-weight:700; color:${p.unrealized_pnl_usd >= 0 ? "#34d399" : "#f87171"};">${fmtUsd(p.unrealized_pnl_usd)}</td>
+        </tr>
+      `).join("") : `<tr><td colspan="9" style="text-align:center; color:#64748b;">No open positions. Standby for FVG + Doji signal.</td></tr>`;
+
+      // Recent Fills Table
+      const fills = data.recent_fills || [];
+      document.getElementById("fills-count-badge").textContent = `${fills.length} Fills`;
+      document.getElementById("fills-table-body").innerHTML = fills.length ? fills.map(f => `
+        <tr>
+          <td>${(f.timestamp || "").slice(11, 19)}</td>
+          <td>${f.order_id || "--"}</td>
+          <td>${f.symbol || "--"}</td>
+          <td><span class="bias-pill ${f.side === "BUY" ? "bias-bull" : "bias-bear"}">${f.side || "--"}</span></td>
+          <td>${f.quantity ?? "--"}</td>
+          <td>${fmtPx(f.fill_price)}</td>
+          <td>${f.exit_reason || (f.is_exit ? "EXIT" : "ENTRY")}</td>
+          <td style="color:${Number(f.realized_pnl_usd || 0) >= 0 ? "#34d399" : "#f87171"};">${f.is_exit ? fmtUsd(f.realized_pnl_usd) : "--"}</td>
+        </tr>
+      `).join("") : `<tr><td colspan="8" style="color:#64748b;">No executed fills logged yet.</td></tr>`;
+
+      // Counterfactuals Table & Breakdown
+      const cfs = data.counterfactuals || [];
+      const cfSum = data.counterfactual_summary || {};
+      document.getElementById("cf-count-badge").textContent = `${cfSum.total_count || 0} Shadow Signals`;
+      document.getElementById("cf-alpha-badge").textContent = `Filter Value Added: ${fmtUsd(cfSum.filter_value_added_usd)}`;
+      document.getElementById("cf-table-body").innerHTML = cfs.length ? cfs.map(c => `
+        <tr>
+          <td>${String(c.signal_timestamp || "").slice(0, 19).replace("T", " ")}</td>
+          <td>${c.symbol || "--"}</td>
+          <td><span class="bias-pill ${c.side === "BUY" ? "bias-bull" : "bias-bear"}">${c.side || "--"}</span></td>
+          <td style="color:#fbbf24;">${c.rejection_reason || "--"}</td>
+          <td>${c.exit_reason || "--"}</td>
+          <td>${c.mfe_ticks ?? 0}t / ${c.mae_ticks ?? 0}t</td>
+          <td style="color:${Number(c.hypothetical_net_pnl_usd || 0) >= 0 ? "#34d399" : "#f87171"};">${fmtUsd(c.hypothetical_net_pnl_usd)}</td>
+        </tr>
+      `).join("") : `<tr><td colspan="7" style="color:#64748b;">No resolved counterfactual trades in data/ yet.</td></tr>`;
+
+      const byReason = cfSum.by_reason || [];
+      document.getElementById("cf-breakdown-body").innerHTML = byReason.length ? byReason.map(r => `
+        <tr>
+          <td style="color:#fbbf24; font-weight:700;">${r.reason}</td>
+          <td>${r.count}</td>
+          <td>${r.win_rate.toFixed(1)}%</td>
+          <td style="color:${r.net_pnl_usd >= 0 ? "#34d399" : "#f87171"};">${fmtUsd(r.net_pnl_usd)}</td>
+          <td style="font-weight:700; color:${r.filter_value_added_usd >= 0 ? "#00ff88" : "#ff3366"};">${fmtUsd(r.filter_value_added_usd)}</td>
+        </tr>
+      `).join("") : `<tr><td colspan="5" style="color:#64748b;">No counterfactual records in data/ yet.</td></tr>`;
+
+      // Operational Status Cards
+      document.getElementById("card-regime-mode-badge").textContent = cfg.regime?.mode || "HTF_HA";
+      document.getElementById("prof-universe").textContent = `${Object.keys(cfg.contract?.symbol || {}).join(", ")} (CME Cash-Settled)`;
+      document.getElementById("prof-tf").textContent = `${cfg.strategy?.ltf_minutes || 1}m LTF / ${cfg.regime?.htf_minutes || 5}m HTF`;
+      document.getElementById("prof-fvg").textContent = `${cfg.strategy?.min_fvg_ticks || 2} ticks / ${cfg.strategy?.max_fvg_age_bars || 30} bars`;
+      document.getElementById("prof-doji").textContent = `≤${cfg.strategy?.doji_body_ratio || 0.15} / ${cfg.strategy?.risk_reward || 2.0}R`;
+      document.getElementById("prof-ha").textContent = `≥${cfg.regime?.ha_min_body_ratio || 0.35} / ≤${cfg.regime?.ha_max_opposing_wick_ratio || 0.25}`;
+      const ex = cfg.exit || {};
+      const exitParts = [];
+      if (ex.breakeven_enabled) exitParts.push(`BE ${ex.breakeven_trigger_r}R`);
+      if (ex.trailing_stop_enabled) exitParts.push(`Trail ${ex.trailing_activation_r}R/${ex.trailing_distance_ticks}t`);
+      if (ex.exit_on_regime_flip) exitParts.push("HA Flip");
+      if (ex.hard_daily_loss_flatten) exitParts.push("Hard Loss");
+      document.getElementById("prof-exits").textContent = exitParts.length ? exitParts.join(" • ") : "Fixed OCO Only";
+
+      document.getElementById("risk-window").textContent = `${cfg.risk?.session_start_et || "09:30"} – ${cfg.risk?.session_end_et || "15:45"} ET`;
+      document.getElementById("risk-flatten").textContent = `${cfg.risk?.auto_flatten_et || "16:45"} ET (pre-17:00 halt)`;
+      document.getElementById("risk-sizing").textContent = `${cfg.risk?.sizing_mode || "RISK_USD"} / $${cfg.risk?.risk_per_trade_usd || 100}`;
+      document.getElementById("risk-consec").textContent = `${kpi.consecutive_losses || 0} / ${kpi.max_consecutive_losses || 3}`;
+      document.getElementById("risk-loss-used").textContent = `${fmtUsd(Math.min(0, kpi.day_pnl_usd || 0))} / -$${(kpi.max_daily_loss_usd || 300).toFixed(2)}`;
+      document.getElementById("kill-progress-fill").style.width = `${kpi.kill_switch_pct || 0}%`;
+      const killBadge = document.getElementById("card-kill-badge");
+      killBadge.textContent = kpi.kill_switch_tripped ? "TRIPPED" : "ARMED";
+      killBadge.className = `badge ${kpi.kill_switch_tripped ? "badge-red" : "badge-green"}`;
+
+      document.getElementById("card-broker-badge").textContent = (st.execution_mode || "paper").toUpperCase();
+      const credsEl = document.getElementById("schwab-creds");
+      credsEl.textContent = st.has_schwab_credentials ? "LOADED (.env)" : "MISSING (.env)";
+      credsEl.style.color = st.has_schwab_credentials ? "#34d399" : "#fbbf24";
+      const tokEl = document.getElementById("schwab-tokens");
+      tokEl.textContent = st.tokens_db_exists ? "READY (tokens.db)" : "NOT FOUND";
+      tokEl.style.color = st.tokens_db_exists ? "#34d399" : "#fbbf24";
+      document.getElementById("schwab-stale").textContent = `${cfg.broker?.max_quote_staleness_sec || 5.0}s (${kpi.feed_stale ? "STALE!" : "OK"})`;
+      document.getElementById("log-rollover").textContent = `${cfg.logging?.log_dir || "logs"}/${cfg.logging?.filename_prefix || "trades"}_YYYY-MM-DD.jsonl (${cfg.logging?.rollover_time_et || "00:00"} ET)`;
+
+      // Datasets hint
+      const ds = data.datasets || [];
+      document.getElementById("bt-datasets-hint").textContent = ds.length
+        ? `Detected in data/: ${ds.join(", ")}`
+        : "Place real CME OHLCV CSV/Parquet files in data/ to run backtests.";
+      if (ds.length && !document.getElementById("bt-data-path").value) {
+        document.getElementById("bt-data-path").value = ds[0];
+      }
+
+      renderProfitCalendar(data.daily_calendar || {});
+
+      // Automatically reload candlestick chart whenever new live/warmup bars arrive via SSE
+      const barCount = Number(kpi.live_bars_count || 0);
+      if (barCount !== lastLiveBarsCount) {
+        lastLiveBarsCount = barCount;
+        reloadActiveCandles();
+      }
+    }
+
+    function renderProfitCalendar(dailyMap) {
+      const grid = document.getElementById("daily-profit-calendar");
+      const year = calDate.getFullYear();
+      const month = calDate.getMonth();
+      const monthName = calDate.toLocaleString("en-US", { month: "short", year: "numeric" });
+      document.getElementById("cal-month-label").textContent = monthName;
+
+      const dows = ["Mon", "Tue", "Wed", "Thu", "Fri", "Week"];
+      let html = dows.map(d => `<div class="pnl-cal-dow">${d}</div>`).join("");
+
+      const firstOfMonth = new Date(year, month, 1);
+      const lastOfMonth = new Date(year, month + 1, 0);
+      const cursor = new Date(firstOfMonth);
+      const dayOfWeek = cursor.getDay();
+      const diffToMon = (dayOfWeek === 0 ? -6 : 1 - dayOfWeek);
+      cursor.setDate(cursor.getDate() + diffToMon);
+
+      const todayIso = new Date().toISOString().slice(0, 10);
+      let monthNet = 0;
+
+      for (let week = 0; week < 6; week++) {
+        let weekNet = 0;
+        let weekTrades = 0;
+        let rowCells = "";
+        let anyInMonth = false;
+
+        for (let d = 0; d < 5; d++) {
+          const iso = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, "0")}-${String(cursor.getDate()).padStart(2, "0")}`;
+          const inMonth = cursor.getMonth() === month;
+          if (inMonth) anyInMonth = true;
+          const entry = dailyMap[iso];
+          const pnl = entry ? Number(entry.net_pnl || 0) : 0;
+          if (inMonth && entry) monthNet += pnl;
+          if (entry) { weekNet += pnl; weekTrades += Number(entry.trades || 0); }
+
+          const pnlCls = !entry ? "flat" : pnl > 0 ? "pos" : pnl < 0 ? "neg" : "flat";
+          rowCells += `
+            <div class="pnl-cal-cell ${inMonth ? "" : "outside"} ${iso === todayIso ? "is-today" : ""}">
+              <div style="display:flex; justify-content:space-between; font-size:10.5px; color:#94a3b8;">
+                <span>${cursor.getDate()}</span>
+                <span>${entry ? `${entry.trades}t` : ""}</span>
+              </div>
+              <div class="pnl-cal-pnl ${pnlCls}">${entry ? fmtUsd(pnl) : "—"}</div>
+              <div class="pnl-cal-sub">${entry ? `${entry.wins || 0}W / ${entry.losses || 0}L` : ""}</div>
+            </div>
+          `;
+          cursor.setDate(cursor.getDate() + 1);
+        }
+        // Skip Saturday & Sunday
+        cursor.setDate(cursor.getDate() + 2);
+
+        if (week === 5 && !anyInMonth) break;
+        const wkCls = weekTrades === 0 && weekNet === 0 ? "flat" : weekNet >= 0 ? "pos" : "neg";
+        html += rowCells + `
+          <div class="pnl-cal-week-cell">
+            <div style="font-size:10px; color:#38bdf8;">W${week + 1}</div>
+            <div class="pnl-cal-pnl ${wkCls}">${weekTrades > 0 || weekNet !== 0 ? fmtUsd(weekNet) : "—"}</div>
+            <div class="pnl-cal-sub">${weekTrades} trades</div>
+          </div>
+        `;
+        if (cursor > lastOfMonth && week >= 3) break;
+      }
+
+      grid.innerHTML = html;
+      const badge = document.getElementById("cal-month-net-badge");
+      badge.textContent = `Month: ${fmtUsd(monthNet)}`;
+      badge.className = `badge ${monthNet > 0 ? "badge-green" : monthNet < 0 ? "badge-red" : "badge-blue"}`;
+    }
+
+    function shiftCalendarMonth(delta) {
+      calDate = new Date(calDate.getFullYear(), calDate.getMonth() + delta, 1);
+      renderProfitCalendar(currentOverview?.daily_calendar || {});
+    }
+
+    function resetCalendarToday() {
+      calDate = new Date();
+      renderProfitCalendar(currentOverview?.daily_calendar || {});
+    }
+
+    function selectRadarSymbol(root) {
+      selectedSymbol = root;
+      renderOverview(currentOverview);
+      reloadActiveCandles();
+    }
+
+    function setTimeframe(tf, btn) {
+      selectedTimeframe = tf;
+      document.querySelectorAll(".tf-btn").forEach(b => b.classList.remove("active"));
+      if (btn) btn.classList.add("active");
+      reloadActiveCandles();
+    }
+
+    async function reloadActiveCandles() {
+      try {
+        const res = await fetch(`/api/candles/${encodeURIComponent(selectedSymbol)}?tf=${selectedTimeframe}`);
+        const data = await res.json();
+        document.getElementById("chart-symbol-display").textContent = `${data.symbol} → ${data.resolved_symbol} (CME) • ${data.timeframe} RAW LTF`;
+        const srcBadge = document.getElementById("chart-source-badge");
+        srcBadge.textContent = data.bars?.length ? `${data.bars.length} LIVE BARS` : "AWAITING SCHWAB WS";
+        drawCandlestickChart(data.bars || [], data.active_fvgs || []);
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    function drawCandlestickChart(bars, fvgs) {
+      const canvas = document.getElementById("terminal-chart-canvas");
+      const rect = canvas.parentElement.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.max(320, Math.floor(rect.width));
+      const h = 290;
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+      const ctx = canvas.getContext("2d");
+      ctx.scale(dpr, dpr);
+
+      ctx.fillStyle = "#060911";
+      ctx.fillRect(0, 0, w, h);
+
+      if (!bars.length) {
+        ctx.fillStyle = "#64748b";
+        ctx.font = "12px JetBrains Mono, Consolas, monospace";
+        ctx.textAlign = "center";
+        ctx.fillText("No synthetic/mock candles rendered. Start Schwab WebSocket stream to display real-time CME bars & FVG zones.", w / 2, h / 2);
+        return;
+      }
+
+      const padL = 14, padR = 64, padT = 16, padB = 22;
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+      const viewBars = bars.slice(-120);
+
+      let minP = Infinity, maxP = -Infinity;
+      viewBars.forEach(b => { minP = Math.min(minP, b.low); maxP = Math.max(maxP, b.high); });
+      fvgs.forEach(z => { minP = Math.min(minP, z.bottom); maxP = Math.max(maxP, z.top); });
+      const range = Math.max(maxP - minP, 0.5);
+      minP -= range * 0.06;
+      maxP += range * 0.06;
+      const yOf = p => padT + ((maxP - p) / (maxP - minP)) * plotH;
+
+      // Grid lines
+      ctx.strokeStyle = "rgba(30, 41, 59, 0.55)";
+      ctx.lineWidth = 1;
+      for (let i = 0; i <= 4; i++) {
+        const y = padT + (plotH * i) / 4;
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+        const priceLabel = maxP - ((maxP - minP) * i) / 4;
+        ctx.fillStyle = "#64748b";
+        ctx.font = "10px JetBrains Mono, monospace";
+        ctx.textAlign = "left";
+        ctx.fillText(priceLabel.toFixed(2), w - padR + 6, y + 3);
+      }
+
+      // Draw active FVG zones
+      fvgs.forEach(z => {
+        const yTop = yOf(z.top);
+        const yBot = yOf(z.bottom);
+        const isBull = z.direction === "BULLISH";
+        ctx.fillStyle = isBull ? "rgba(0, 255, 136, 0.14)" : "rgba(255, 51, 102, 0.14)";
+        ctx.strokeStyle = isBull ? "rgba(0, 255, 136, 0.55)" : "rgba(255, 51, 102, 0.55)";
+        ctx.fillRect(padL, yTop, plotW, Math.max(2, yBot - yTop));
+        ctx.strokeRect(padL, yTop, plotW, Math.max(2, yBot - yTop));
+      });
+
+      // Draw raw LTF candlesticks (min 30 slots so sparse bars stay crisp)
+      const slots = Math.max(viewBars.length, 30);
+      const step = plotW / slots;
+      const bodyW = Math.max(2, Math.min(10, step * 0.65));
+      viewBars.forEach((b, idx) => {
+        const cx = padL + idx * step + step / 2;
+        const isUp = b.close >= b.open;
+        const color = isUp ? "#00ff88" : "#ff3366";
+        ctx.strokeStyle = color;
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(cx, yOf(b.high));
+        ctx.lineTo(cx, yOf(b.low));
+        ctx.stroke();
+
+        const yO = yOf(b.open), yC = yOf(b.close);
+        ctx.fillRect(cx - bodyW / 2, Math.min(yO, yC), bodyW, Math.max(1.5, Math.abs(yC - yO)));
+      });
+
+      const last = viewBars[viewBars.length - 1];
+      document.getElementById("chart-hud-overlay").innerHTML = `
+        <span>O: <strong>${last.open.toFixed(2)}</strong></span>
+        <span>H: <strong>${last.high.toFixed(2)}</strong></span>
+        <span>L: <strong>${last.low.toFixed(2)}</strong></span>
+        <span>C: <strong>${last.close.toFixed(2)}</strong></span>
+        <span>V: <strong>${last.volume}</strong></span>
+        <span style="color:#00e5ff;">Active FVGs: <strong>${fvgs.length}</strong></span>
+      `;
+    }
+
+    async function refreshOverview() {
+      const res = await fetch("/api/overview");
+      const data = await res.json();
+      renderOverview(data);
+      reloadActiveCandles();
+    }
+
+    async function startBot() {
+      const confirmLive = document.getElementById("confirm-live-checkbox").checked;
+      const res = await fetch("/api/bot/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm_live: confirmLive }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        showToast(data.error || "Failed to start bot", true);
+        return;
+      }
+      showToast(`Bot started in ${data.status.execution_mode.toUpperCase()} mode (${data.status.resolved_symbol}).`);
+      refreshOverview();
+    }
+
+    async function stopBot() {
+      const res = await fetch("/api/bot/stop", { method: "POST" });
+      const data = await res.json();
+      showToast(data.ok ? "Bot stopped cleanly." : (data.error || "Stop failed"), !data.ok);
+      refreshOverview();
+    }
+
+    async function panicCloseAll() {
+      if (!confirm("Cancel working orders and flatten ALL open futures positions immediately?")) return;
+      const res = await fetch("/api/positions/panic-close", { method: "POST" });
+      const data = await res.json();
+      showToast(data.message || "Panic flatten executed.", !data.ok);
+      refreshOverview();
+    }
+
+    async function saveStructuredConfig() {
+      const updates = {
+        contract: {
+          active_symbol: document.getElementById("cfg-contract-active_symbol").value,
+          roll_days_before_expiry: Number(document.getElementById("cfg-contract-roll_days_before_expiry").value),
+          commission_per_side_usd: Number(document.getElementById("cfg-contract-commission_per_side_usd").value),
+          slippage_ticks: Number(document.getElementById("cfg-contract-slippage_ticks").value),
+        },
+        strategy: {
+          ltf_minutes: Number(document.getElementById("cfg-strategy-ltf_minutes").value),
+          min_fvg_ticks: Number(document.getElementById("cfg-strategy-min_fvg_ticks").value),
+          max_fvg_age_bars: Number(document.getElementById("cfg-strategy-max_fvg_age_bars").value),
+          doji_body_ratio: Number(document.getElementById("cfg-strategy-doji_body_ratio").value),
+          risk_reward: Number(document.getElementById("cfg-strategy-risk_reward").value),
+          min_stop_ticks: Number(document.getElementById("cfg-strategy-min_stop_ticks").value),
+          max_stop_ticks: Number(document.getElementById("cfg-strategy-max_stop_ticks").value),
+        },
+        regime: {
+          mode: document.getElementById("cfg-regime-mode").value,
+          htf_minutes: Number(document.getElementById("cfg-regime-htf_minutes").value),
+          ha_warmup_bars: Number(document.getElementById("cfg-regime-ha_warmup_bars").value),
+          ha_min_body_ratio: Number(document.getElementById("cfg-regime-ha_min_body_ratio").value),
+          ha_max_opposing_wick_ratio: Number(document.getElementById("cfg-regime-ha_max_opposing_wick_ratio").value),
+          ema_filter_period: Number(document.getElementById("cfg-regime-ema_filter_period").value),
+        },
+        risk: {
+          sizing_mode: document.getElementById("cfg-risk-sizing_mode").value,
+          risk_per_trade_usd: Number(document.getElementById("cfg-risk-risk_per_trade_usd").value),
+          max_daily_loss_usd: Number(document.getElementById("cfg-risk-max_daily_loss_usd").value),
+          max_consecutive_losses: Number(document.getElementById("cfg-risk-max_consecutive_losses").value),
+          session_start_et: document.getElementById("cfg-risk-session_start_et").value.trim(),
+          session_end_et: document.getElementById("cfg-risk-session_end_et").value.trim(),
+          auto_flatten_et: document.getElementById("cfg-risk-auto_flatten_et").value.trim(),
+        },
+        broker: {
+          execution_mode: document.getElementById("cfg-broker-execution_mode").value,
+          paper_starting_balance_usd: Number(document.getElementById("cfg-broker-paper_starting_balance_usd").value),
+        },
+        exit: {
+          breakeven_enabled: document.getElementById("cfg-exit-breakeven_enabled").value === "true",
+          breakeven_trigger_r: Number(document.getElementById("cfg-exit-breakeven_trigger_r").value),
+          breakeven_offset_ticks: Number(document.getElementById("cfg-exit-breakeven_offset_ticks").value),
+          trailing_stop_enabled: document.getElementById("cfg-exit-trailing_stop_enabled").value === "true",
+          trailing_activation_r: Number(document.getElementById("cfg-exit-trailing_activation_r").value),
+          trailing_distance_ticks: Number(document.getElementById("cfg-exit-trailing_distance_ticks").value),
+          exit_on_regime_flip: document.getElementById("cfg-exit-exit_on_regime_flip").value === "true",
+          exit_on_regime_neutral: document.getElementById("cfg-exit-exit_on_regime_neutral").value === "true",
+          hard_daily_loss_flatten: document.getElementById("cfg-exit-hard_daily_loss_flatten").value === "true",
+        },
+      };
+
+      const res = await fetch("/api/config/structured", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ updates }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        showToast(`Validation error: ${data.error}`, true);
+        return;
+      }
+      document.getElementById("raw-toml-editor").value = data.raw_toml;
+      showToast("Validated and saved structured settings to config.toml.");
+      refreshOverview();
+    }
+
+    async function reloadRawToml() {
+      const res = await fetch("/api/config");
+      const data = await res.json();
+      document.getElementById("raw-toml-editor").value = data.raw_toml;
+      showToast("Reloaded config.toml from disk.");
+    }
+
+    async function saveRawToml() {
+      const raw_toml = document.getElementById("raw-toml-editor").value;
+      const res = await fetch("/api/config/toml", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ raw_toml }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        showToast(`TOML validation error: ${data.error}`, true);
+        return;
+      }
+      showToast("Validated and saved raw config.toml.");
+      refreshOverview();
+    }
+
+    async function runBacktest(abSweep) {
+      const data_path = document.getElementById("bt-data-path").value.trim();
+      const symbol = document.getElementById("bt-symbol-select").value;
+      if (!data_path) {
+        showToast("Enter a local CSV or Parquet file path first.", true);
+        return;
+      }
+      showToast(abSweep ? "Running 4-way RegimeMode A/B sweep..." : "Running event-driven backtest...");
+      const res = await fetch("/api/backtest/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ data_path, ab_sweep: abSweep, symbol }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        showToast(data.error || "Backtest failed", true);
+        return;
+      }
+      const rows = abSweep ? data.results : [data.result];
+      document.getElementById("ab-results-body").innerHTML = rows.map(m => `
+        <tr>
+          <td style="color:#00e5ff; font-weight:700;">${m.regime_mode}</td>
+          <td>${m.total_trades}</td>
+          <td>${(m.win_rate * 100).toFixed(1)}%</td>
+          <td>${m.profit_factor === Infinity ? "∞" : Number(m.profit_factor).toFixed(2)}</td>
+          <td style="font-weight:700; color:${m.net_pnl_usd >= 0 ? "#34d399" : "#f87171"};">${fmtUsd(m.net_pnl_usd)}</td>
+          <td style="color:#f87171;">$${Number(m.max_drawdown_usd).toFixed(2)}</td>
+          <td>${fmtUsd(m.expectancy_usd)}</td>
+          <td style="color:${m.filter_value_added_usd >= 0 ? "#00ff88" : "#ff3366"};">${fmtUsd(m.filter_value_added_usd)}</td>
+        </tr>
+      `).join("");
+      showToast(`Completed ${abSweep ? "4-way A/B sweep" : "backtest"} on ${data.bars} raw bars.`);
+      refreshOverview();
+    }
+
+    function connectSSE() {
+      if (sseSource) sseSource.close();
+      sseSource = new EventSource("/api/stream");
+      sseSource.addEventListener("overview", (evt) => {
+        document.getElementById("sse-badge").textContent = "LIVE SSE";
+        try {
+          const parsed = JSON.parse(evt.data);
+          renderOverview(parsed);
+        } catch (err) {
+          console.error(err);
+        }
+      });
+      sseSource.onerror = () => {
+        document.getElementById("sse-badge").textContent = "RECONNECTING";
+      };
+    }
+
+    renderOverview(currentOverview);
+    reloadActiveCandles();
+    connectSSE();
+  </script>
+</body>
+</html>

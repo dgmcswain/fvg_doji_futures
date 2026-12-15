@@ -1,0 +1,17 @@
+<svg width="38" height="38" viewBox="0 0 38 38" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="mtoGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0284c7" />
+      <stop offset="50%" stop-color="#06b6d4" />
+      <stop offset="100%" stop-color="#10b981" />
+    </linearGradient>
+    <linearGradient id="mtoBorder" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.9" />
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0.9" />
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="36" height="36" rx="8" fill="url(#mtoGrad)" stroke="url(#mtoBorder)" stroke-width="1.2" />
+  <text x="19" y="24" text-anchor="middle" font-family="'JetBrains Mono', 'Cascadia Code', Consolas, monospace" font-size="14.5" font-weight="900" fill="#ffffff" letter-spacing="0.5">MTO</text>
+  <line x1="9" y1="30" x2="29" y2="30" stroke="rgba(255,255,255,0.4)" stroke-width="1.2" stroke-dasharray="2 1.5" />
+  <circle cx="27" cy="30" r="1.5" fill="#ffffff" />
+</svg>

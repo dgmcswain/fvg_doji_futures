@@ -1,0 +1,90 @@
+# Default configuration for Automated FVG + Doji Futures Bot (Schwab WebSocket Data)
+# Secrets (SCHWAB_APP_KEY, SCHWAB_APP_SECRET, SCHWAB_CALLBACK_URL, SCHWAB_TOKEN_FILE)
+# belong strictly in .env or process environment variables.
+
+[contract]
+active_symbol = "MES"           # Root symbol key in [contract.symbol] (resolved to /MESH27 etc.)
+roll_days_before_expiry = 8     # CME equity index roll (~8 calendar days before 3rd Friday)
+default_exchange = "CME"        # Fallback exchange if a symbol maps only to tick_size
+default_point_value = 5.0       # Fallback point value if a symbol maps only to tick_size
+commission_per_side_usd = 0.72  # Modeled per-side commission + exchange fees
+slippage_ticks = 1              # Adverse slippage modeled in paper & backtest fills
+
+[contract.symbol]
+# Cash-settled CME equity index root symbols tracking SPX (S&P 500) and QQQ (Nasdaq-100)
+# Front-month Schwab futures symbols (e.g., /MESH27, /MNQH27) are derived dynamically.
+MES = { tick_size = "0.25", point_value = 5.0, exchange = "CME" }   # Micro E-mini S&P 500 (SPX)
+ES  = { tick_size = "0.25", point_value = 50.0, exchange = "CME" }  # E-mini S&P 500 (SPX)
+MNQ = { tick_size = "0.25", point_value = 2.0, exchange = "CME" }   # Micro E-mini Nasdaq-100 (QQQ)
+NQ  = { tick_size = "0.25", point_value = 20.0, exchange = "CME" }  # E-mini Nasdaq-100 (QQQ)
+
+[strategy]
+ltf_minutes = 1                 # Lower timeframe for FVG detection & Doji confirmation
+min_fvg_ticks = 2               # Minimum 3-candle imbalance gap size in ticks
+max_fvg_age_bars = 30           # Expire unmitigated FVGs after N LTF bars
+min_doji_range_ticks = 2        # Minimum candle high-low range in ticks to qualify as Doji
+doji_body_ratio = 0.15          # Max |close - open| / (high - low) for Doji confirmation
+sl_buffer_ticks = 2             # Extra buffer ticks beyond Doji/FVG extreme for stop-loss
+risk_reward = 2.0               # Target R:R multiple
+min_stop_ticks = 4              # Reject overly tight noise stops
+max_stop_ticks = 40             # Reject overly wide stops
+clear_fvgs_on_regime_flip = false
+
+[regime]
+mode = "HTF_HA"                 # NONE | EMA | HTF_HA | HTF_HA_EMA
+htf_minutes = 5                 # Recommended 3x-5x LTF (e.g., 1m->5m, 5m->15m)
+ha_warmup_bars = 20             # Closed HTF bars required before leaving NEUTRAL
+ha_confirm_bars = 1             # Consecutive directional HTF HA bars required
+ha_min_body_ratio = 0.35        # Min HA |body| / range to exclude chop/indecision
+ha_max_opposing_wick_ratio = 0.25  # Pullback-wick tolerance on HTF HA candle
+ema_filter_period = 50          # Raw EMA period used when mode is EMA or HTF_HA_EMA
+ema_timeframe = "LTF"           # LTF | HTF
+
+[risk]
+sizing_mode = "RISK_USD"        # FIXED | RISK_USD
+fixed_contracts = 1
+risk_per_trade_usd = 100.0
+max_daily_loss_usd = 300.0
+max_consecutive_losses = 3
+max_concurrent_positions = 1
+timezone = "America/New_York"
+session_start_et = "09:30"      # RTH entry window start (ET)
+session_end_et = "15:45"        # RTH new-entry cutoff (ET)
+auto_flatten_et = "16:45"       # Hard flatten before 17:00 ET CME maintenance halt
+
+[exit]
+breakeven_enabled = true        # Ratchet SL to entry + offset once trade reaches trigger R
+breakeven_trigger_r = 1.0       # Move SL to breakeven at +1.0R favorable excursion
+breakeven_offset_ticks = 1      # Lock +1 tick past entry (covers commission/slippage)
+trailing_stop_enabled = true    # Trail SL behind favorable high/low once activated
+trailing_activation_r = 1.25    # Activate trailing stop at +1.25R favorable excursion
+trailing_distance_ticks = 6     # Trail distance in ticks (only tightens, never widens)
+exit_on_regime_flip = true      # Exit open trade if warmed HTF HA flips decisively opposite
+exit_on_regime_neutral = false  # Optional: also exit open trade if HTF HA turns NEUTRAL
+hard_daily_loss_flatten = true  # Auto-flatten open positions if total daily PnL <= -max_daily_loss_usd
+
+[broker]
+execution_mode = "paper"        # paper | live (paper uses real-time Schwab LEVELONE_FUTURES WS)
+live_trading_confirmed = false  # Safety gate: must be true + credentials present for live
+paper_starting_balance_usd = 100000.0  # Opening equity for local PaperBroker & return % metrics
+provider = "schwab"
+callback_url = "https://127.0.0.1"
+tokens_db = "~/.schwabdev/tokens.db"
+browser_profile_dir = "data/schwab_browser_profile"
+headless_auth = false           # Visible browser by default; set true for headless OAuth refresh
+stream_all_symbols = true       # Subscribe LEVELONE_FUTURES for all configured SPX/QQQ symbols
+simulated_latency_ms = 50       # PaperBroker order activation latency in ms
+max_quote_staleness_sec = 5.0   # Pause new entries if live feed stalls longer than this
+reconnect_backoff_sec = 2.0     # Base exponential backoff for WebSocket reconnects
+
+[logging]
+log_dir = "logs"
+filename_prefix = "trades"
+timezone = "America/New_York"
+rollover_time_et = "00:00"      # EST/ET date rollover ("00:00" calendar, or "18:00" CME session)
+
+[counterfactual]
+enabled = true
+output_dir = "data"
+file_format = "parquet"         # parquet | csv
+filename_prefix = "counterfactual_trades"
