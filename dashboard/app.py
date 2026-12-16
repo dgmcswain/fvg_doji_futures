@@ -15,7 +15,7 @@ from pydantic import ValidationError
 
 from dashboard.controller import FuturesBotController
 
-DEFAULT_HOST: str = "127.0.0.1"
+DEFAULT_HOST: str = "192.168.1.217"
 DEFAULT_PORT: int = 16780
 
 
@@ -182,7 +182,7 @@ def create_app(
 def main() -> None:
     """CLI runner for launching the FVG + Doji Futures Dashboard."""
     parser = argparse.ArgumentParser(description="FVG + Doji Futures Bot Dashboard")
-    parser.add_argument("--host", default=DEFAULT_HOST, help="Bind host (default: 127.0.0.1)")
+    parser.add_argument("--host", default=DEFAULT_HOST, help="Bind host (default: 192.168.1.217)")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Bind port (default: 16780)")
     parser.add_argument("--config", type=Path, default=Path("config.toml"), help="Path to config.toml")
     parser.add_argument("--env", type=Path, default=Path(".env"), help="Path to .env")

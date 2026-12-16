@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from dataclasses import replace
 from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 
 from backtester import run_regime_ab_comparison
@@ -33,6 +35,7 @@ from protocols import (
     Side,
     StrategyProtocol,
     TradeTick,
+    to_ticks,
 )
 
 
@@ -51,6 +54,10 @@ class TradingOrchestrator:
         counterfactual_tracker: CounterfactualTrackerProtocol,
         clock: ClockProtocol,
         logger: EventLoggerProtocol,
+        *,
+        aggregators: dict[str, BarAggregatorProtocol] | None = None,
+        regime_filters: dict[str, RegimeFilterProtocol] | None = None,
+        strategies: dict[str, StrategyProtocol] | None = None,
     ) -> None:
         self._settings = settings
         self._feed = feed
@@ -63,9 +70,50 @@ class TradingOrchestrator:
         self._clock = clock
         self._logger = logger
 
+        primary = settings.contract.active_root
+        self._aggregators: dict[str, BarAggregatorProtocol] = (
+            dict(aggregators) if aggregators else {primary: aggregator}
+        )
+        self._regime_filters: dict[str, RegimeFilterProtocol] = (
+            dict(regime_filters) if regime_filters else {primary: regime_filter}
+        )
+        self._strategies: dict[str, StrategyProtocol] = (
+            dict(strategies) if strategies else {primary: strategy}
+        )
+        self._multi_symbol: bool = bool(aggregators or regime_filters or strategies)
+
         self._order_seq: int = 0
         self._current_trading_date: date | None = None
         self._last_live_tick_ts: datetime | None = None
+
+    def _resolve_root(self, symbol: str) -> str:
+        if not symbol:
+            return self._settings.contract.active_root
+        return extract_root_symbol(symbol, self._settings.contract.symbol.keys())
+
+    def regime_snapshot_for(self, symbol: str) -> RegimeSnapshot:
+        """Return latest RegimeSnapshot for a given root or dated contract symbol."""
+        root = self._resolve_root(symbol)
+        rf = self._regime_filters.get(root)
+        if rf is not None:
+            return rf.current_snapshot()
+        return RegimeSnapshot(state=RegimeState.NEUTRAL, warmed_up=False)
+
+    def active_fvgs_for(self, symbol: str) -> tuple[object, ...]:
+        """Return active FVGZone tuple for a given root or dated contract symbol."""
+        root = self._resolve_root(symbol)
+        strat = self._strategies.get(root)
+        if strat is not None:
+            return strat.active_fvgs()
+        return ()
+
+    def all_active_fvgs(self) -> list[tuple[str, object]]:
+        """Return all active (root_symbol, FVGZone) pairs across every configured contract."""
+        out: list[tuple[str, object]] = []
+        for root, strat in self._strategies.items():
+            for z in strat.active_fvgs():
+                out.append((root, z))
+        return out
 
     def is_feed_stale(self, now: datetime) -> bool:
         """Return True if live tick/quote feed has exceeded max_quote_staleness_sec."""
@@ -75,18 +123,23 @@ class TradingOrchestrator:
         return elapsed > self._settings.broker.max_quote_staleness_sec
 
     def warmup_with_bars(self, bars: list[Bar]) -> None:
-        """Seed HTF aggregator and regime filter with historical warmup bars without trading."""
+        """Seed per-symbol HTF aggregators and regime filters with historical warmup bars."""
         for bar in bars:
-            closed_htf = self._aggregator.update(bar)
+            root = self._resolve_root(bar.symbol)
+            agg = self._aggregators.get(root)
+            rf = self._regime_filters.get(root)
+            if agg is None or rf is None:
+                continue
+            closed_htf = agg.update(bar)
             if closed_htf is not None:
-                self._regime_filter.on_htf_bar(closed_htf)
-            self._regime_filter.on_ltf_bar(bar)
+                rf.on_htf_bar(closed_htf)
+            rf.on_ltf_bar(bar)
 
-    def _matches_active_symbol(self, symbol: str) -> bool:
+    def _is_tracked_symbol(self, symbol: str) -> bool:
         if not symbol:
             return True
-        root = extract_root_symbol(symbol, self._settings.contract.symbol.keys())
-        return root == self._settings.contract.active_root
+        root = self._resolve_root(symbol)
+        return root in self._strategies
 
     def _check_hard_daily_loss_flatten(self, ts: datetime) -> None:
         if not self._settings.exit.hard_daily_loss_flatten:
@@ -102,10 +155,12 @@ class TradingOrchestrator:
                 timestamp=ts,
             )
 
-    def _should_exit_for_regime(self, regime: RegimeSnapshot) -> bool:
+    def _should_exit_for_regime(self, root: str, regime: RegimeSnapshot) -> bool:
         if not self._settings.exit.exit_on_regime_flip or not regime.warmed_up:
             return False
         for pos in self._broker.open_positions():
+            if self._resolve_root(pos.symbol) != root:
+                continue
             if pos.side == Side.BUY and (
                 regime.state == RegimeState.BEARISH
                 or (self._settings.exit.exit_on_regime_neutral and regime.state == RegimeState.NEUTRAL)
@@ -120,7 +175,7 @@ class TradingOrchestrator:
 
     def handle_event(self, event: MarketEvent) -> None:
         """Synchronously process one chronological QuoteTick, TradeTick, or closed Bar."""
-        if not self._matches_active_symbol(event.symbol):
+        if not self._is_tracked_symbol(event.symbol):
             return
 
         if isinstance(event, QuoteTick):
@@ -139,6 +194,13 @@ class TradingOrchestrator:
             self._handle_closed_bar(event)
 
     def _handle_closed_bar(self, bar: Bar) -> None:
+        root = self._resolve_root(bar.symbol)
+        agg = self._aggregators.get(root)
+        rf = self._regime_filters.get(root)
+        strat = self._strategies.get(root)
+        if agg is None or rf is None or strat is None:
+            return
+
         trading_date = compute_trading_date_et(
             bar.timestamp,
             tz_name=self._settings.logging.timezone,
@@ -156,24 +218,27 @@ class TradingOrchestrator:
             self._broker.flatten_all(bar.timestamp, ExitReason.AUTO_FLATTEN)
             self._counterfactuals.flush()
 
-        # Zero-lookahead HTF rollup & regime update
-        closed_htf = self._aggregator.update(bar)
+        # Zero-lookahead per-symbol HTF rollup & regime update
+        closed_htf = agg.update(bar)
         if closed_htf is not None:
-            self._regime_filter.on_htf_bar(closed_htf)
-        regime_snapshot = self._regime_filter.on_ltf_bar(bar)
+            rf.on_htf_bar(closed_htf)
+        regime_snapshot = rf.on_ltf_bar(bar)
 
-        # Dynamic exit checks: hard daily-loss flatten & HTF regime-flip exit
+        # Dynamic exit checks: hard daily-loss flatten & per-symbol HTF regime-flip exit
         self._check_hard_daily_loss_flatten(bar.timestamp)
-        if self._should_exit_for_regime(regime_snapshot):
-            self._broker.flatten_all(bar.timestamp, ExitReason.REGIME_FLIP)
+        if self._should_exit_for_regime(root, regime_snapshot):
+            if hasattr(self._broker, "close_positions_for_symbol"):
+                self._broker.close_positions_for_symbol(root, bar.timestamp, ExitReason.REGIME_FLIP)
+            else:
+                self._broker.flatten_all(bar.timestamp, ExitReason.REGIME_FLIP)
             self._logger.log(
                 "regime_flip_exit",
-                {"regime_state": regime_snapshot.state.value},
+                {"symbol": bar.symbol or root, "regime_state": regime_snapshot.state.value},
                 timestamp=bar.timestamp,
             )
 
-        # Evaluate raw-LTF FVG + Doji state machine
-        evaluation = self._strategy.on_bar(bar, regime_snapshot)
+        # Evaluate raw-LTF FVG + Doji state machine for this symbol
+        evaluation = strat.on_bar(bar, regime_snapshot)
 
         for rejected in evaluation.rejected:
             self._counterfactuals.record_rejection(rejected)
@@ -203,8 +268,58 @@ class TradingOrchestrator:
             )
             return
 
+        # Live-quote entry drift & live-risk protection (guards against delayed CHART_FUTURES closes)
+        sig = evaluation.signal
+        sizing_signal = sig
+        if hasattr(self._broker, "live_entry_price_for"):
+            live_px = self._broker.live_entry_price_for(sig.symbol, sig.side)
+            if live_px is not None:
+                tick = self._settings.contract.tick_size_for(sig.symbol)
+                max_drift = self._settings.broker.max_entry_drift_ticks
+                drift_ticks = to_ticks(abs(live_px - sig.signal_price), tick)
+                bracket_broken = (
+                    (sig.side == Side.BUY and (live_px <= sig.stop_loss or live_px >= sig.take_profit))
+                    or (sig.side == Side.SELL and (live_px >= sig.stop_loss or live_px <= sig.take_profit))
+                )
+                if bracket_broken or (max_drift > 0 and drift_ticks > max_drift):
+                    details = (
+                        f"live L1 {live_px} drifted {drift_ticks}t from signal {sig.signal_price} "
+                        f"(max={max_drift}t, sl={sig.stop_loss}, tp={sig.take_profit})"
+                    )
+                    self._logger.log(
+                        "signal_rejected",
+                        {
+                            "symbol": sig.symbol,
+                            "signal_id": sig.signal_id,
+                            "fvg_id": sig.fvg_id,
+                            "reason": RejectionReason.ENTRY_DRIFT_EXCEEDED.value,
+                            "details": details,
+                        },
+                        timestamp=bar.timestamp,
+                    )
+                    self._counterfactuals.record_rejection(
+                        RejectedCandidate(
+                            signal=sig,
+                            reason=RejectionReason.ENTRY_DRIFT_EXCEEDED,
+                            details=details,
+                        )
+                    )
+                    return
+
+                # Cap contract size using worst-case live fill price + slippage so live risk <= risk_per_trade_usd
+                slip = Decimal(self._settings.contract.slippage_ticks) * tick
+                if sig.side == Side.BUY:
+                    eff_entry = max(sig.signal_price, live_px + slip)
+                else:
+                    eff_entry = min(sig.signal_price, live_px - slip)
+                sizing_signal = replace(
+                    sig,
+                    signal_price=eff_entry,
+                    stop_distance_ticks=to_ticks(abs(eff_entry - sig.stop_loss), tick),
+                )
+
         qty, reject_reason, details = self._risk_manager.evaluate_signal(
-            signal=evaluation.signal,
+            signal=sizing_signal,
             open_positions=len(self._broker.open_positions()),
             daily_realized_pnl_usd=self._broker.daily_realized_pnl_usd(),
             daily_unrealized_pnl_usd=self._broker.daily_unrealized_pnl_usd(),

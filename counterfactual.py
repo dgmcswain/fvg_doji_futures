@@ -8,7 +8,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
-from config import ContractConfig, LoggingConfig
+from config import ContractConfig, LoggingConfig, extract_root_symbol
 from infrastructure import compute_trading_date_et
 from protocols import (
     Bar,
@@ -84,14 +84,38 @@ class CounterfactualTracker:
 
         self._tick_size = contract_config.tick_size
         self._slippage = Decimal(contract_config.slippage_ticks) * self._tick_size
-        self._seen_keys: set[tuple[str, datetime]] = set()
+        self._seen_keys: set[tuple[str, str, datetime]] = set()
         self._active: list[_VirtualTrade] = []
         self._resolved: list[CounterfactualRecord] = []
         self._unflushed: list[CounterfactualRecord] = []
 
+    def _sym_key(self, symbol: str) -> str:
+        if not symbol:
+            return self._contract.active_root
+        return extract_root_symbol(symbol, self._contract.symbol.keys())
+
+    def _tick_size_for(self, symbol: str) -> Decimal:
+        try:
+            return self._contract.tick_size_for(symbol) if symbol else self._tick_size
+        except KeyError:
+            return self._tick_size
+
+    def _slippage_for(self, symbol: str) -> Decimal:
+        return Decimal(self._contract.slippage_ticks) * self._tick_size_for(symbol)
+
+    def _point_value_for(self, symbol: str) -> float:
+        try:
+            return self._contract.point_value_for(symbol) if symbol else self._contract.point_value
+        except KeyError:
+            return self._contract.point_value
+
     def record_rejection(self, candidate: RejectedCandidate) -> None:
-        """Register a rejected candidate deduplicated per (fvg_id, signal_timestamp)."""
-        key = (candidate.signal.fvg_id, candidate.signal.timestamp)
+        """Register a rejected candidate deduplicated per (symbol_root, fvg_id, signal_timestamp)."""
+        key = (
+            self._sym_key(candidate.signal.symbol),
+            candidate.signal.fvg_id,
+            candidate.signal.timestamp,
+        )
         if key in self._seen_keys:
             return
         self._seen_keys.add(key)
@@ -99,10 +123,11 @@ class CounterfactualTracker:
         vt = _VirtualTrade(candidate=candidate)
         if self._fill_on_close:
             sig = candidate.signal
+            slip = self._slippage_for(sig.symbol)
             entry_px = (
-                sig.signal_price + self._slippage
+                sig.signal_price + slip
                 if sig.side == Side.BUY
-                else sig.signal_price - self._slippage
+                else sig.signal_price - slip
             )
             vt.filled = True
             vt.entry_timestamp = sig.timestamp
@@ -123,10 +148,11 @@ class CounterfactualTracker:
         else:
             pnl_pts = vt.entry_price - exit_price
 
-        pnl_ticks = to_ticks(pnl_pts, self._tick_size)
-        gross_usd = float(pnl_pts) * self._contract.point_value
+        tick = self._tick_size_for(sig.symbol)
+        pnl_ticks = to_ticks(pnl_pts, tick)
+        gross_usd = float(pnl_pts) * self._point_value_for(sig.symbol)
         net_usd = gross_usd - (2.0 * self._contract.commission_per_side_usd)
-        fvg_size_ticks = to_ticks(sig.fvg_top - sig.fvg_bottom, self._tick_size)
+        fvg_size_ticks = to_ticks(sig.fvg_top - sig.fvg_bottom, tick)
 
         record = CounterfactualRecord(
             signal_id=sig.signal_id,
@@ -164,6 +190,7 @@ class CounterfactualTracker:
             self._logger.log(
                 "counterfactual_resolved",
                 {
+                    "symbol": record.symbol,
                     "signal_id": record.signal_id,
                     "fvg_id": record.fvg_id,
                     "rejection_reason": record.rejection_reason.value,
@@ -179,12 +206,18 @@ class CounterfactualTracker:
         return record
 
     def on_bar(self, bar: Bar, should_flatten: bool = False) -> list[CounterfactualRecord]:
-        """Advance open shadow brackets against one closed raw LTF bar."""
+        """Advance open shadow brackets matching bar.symbol against one closed raw LTF bar."""
+        bar_key = self._sym_key(bar.symbol)
         newly_resolved: list[CounterfactualRecord] = []
         still_active: list[_VirtualTrade] = []
 
         for vt in self._active:
             sig = vt.candidate.signal
+            if self._sym_key(sig.symbol) != bar_key:
+                still_active.append(vt)
+                continue
+            tick = self._tick_size_for(sig.symbol)
+            slip = self._slippage_for(sig.symbol)
             if not vt.filled:
                 # Fill on next bar open + adverse slippage
                 if bar.timestamp <= sig.timestamp:
@@ -193,9 +226,9 @@ class CounterfactualTracker:
                 vt.filled = True
                 vt.entry_timestamp = bar.timestamp
                 vt.entry_price = (
-                    bar.open + self._slippage
+                    bar.open + slip
                     if sig.side == Side.BUY
-                    else bar.open - self._slippage
+                    else bar.open - slip
                 )
 
             assert vt.entry_price is not None
@@ -203,13 +236,13 @@ class CounterfactualTracker:
 
             # Update MFE and MAE in ticks
             if sig.side == Side.BUY:
-                fav = to_ticks(bar.high - vt.entry_price, self._tick_size)
-                adv = to_ticks(vt.entry_price - bar.low, self._tick_size)
+                fav = to_ticks(bar.high - vt.entry_price, tick)
+                adv = to_ticks(vt.entry_price - bar.low, tick)
                 hit_sl = bar.low <= sig.stop_loss
                 hit_tp = bar.high >= sig.take_profit
             else:
-                fav = to_ticks(vt.entry_price - bar.low, self._tick_size)
-                adv = to_ticks(bar.high - vt.entry_price, self._tick_size)
+                fav = to_ticks(vt.entry_price - bar.low, tick)
+                adv = to_ticks(bar.high - vt.entry_price, tick)
                 hit_sl = bar.high >= sig.stop_loss
                 hit_tp = bar.low <= sig.take_profit
 
@@ -219,9 +252,9 @@ class CounterfactualTracker:
             # Worst-case SL-first tie-breaker
             if hit_sl:
                 exit_px = (
-                    sig.stop_loss - self._slippage
+                    sig.stop_loss - slip
                     if sig.side == Side.BUY
-                    else sig.stop_loss + self._slippage
+                    else sig.stop_loss + slip
                 )
                 newly_resolved.append(
                     self._finalize(vt, bar.timestamp, exit_px, ExitReason.STOP_LOSS)
@@ -232,9 +265,9 @@ class CounterfactualTracker:
                 )
             elif should_flatten:
                 exit_px = (
-                    bar.close - self._slippage
+                    bar.close - slip
                     if sig.side == Side.BUY
-                    else bar.close + self._slippage
+                    else bar.close + slip
                 )
                 newly_resolved.append(
                     self._finalize(vt, bar.timestamp, exit_px, ExitReason.AUTO_FLATTEN)
@@ -252,10 +285,11 @@ class CounterfactualTracker:
             if not vt.filled:
                 continue
             sig = vt.candidate.signal
+            slip = self._slippage_for(sig.symbol)
             exit_px = (
-                last_bar.close - self._slippage
+                last_bar.close - slip
                 if sig.side == Side.BUY
-                else last_bar.close + self._slippage
+                else last_bar.close + slip
             )
             closed.append(self._finalize(vt, last_bar.timestamp, exit_px, reason))
         self._active.clear()

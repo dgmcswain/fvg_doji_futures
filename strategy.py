@@ -41,12 +41,14 @@ class FVGDojiEngine:
         strategy_config: StrategyConfig,
         contract_config: ContractConfig,
         logger: EventLoggerProtocol | None = None,
+        symbol: str | None = None,
     ) -> None:
         self._cfg = strategy_config
         self._contract = contract_config
         self._logger = logger
+        self._symbol = symbol or contract_config.active_root
 
-        self._tick_size: Decimal = contract_config.tick_size
+        self._tick_size: Decimal = contract_config.tick_size_for(self._symbol)
         self._expected_delta = timedelta(minutes=strategy_config.ltf_minutes)
 
         self._bar_idx: int = 0
@@ -117,7 +119,7 @@ class FVGDojiEngine:
         return TradeSignal(
             signal_id=signal_id,
             timestamp=bar.timestamp,
-            symbol=bar.symbol or self._contract.active_symbol,
+            symbol=bar.symbol or self._symbol,
             side=side,
             signal_price=signal_price,
             stop_loss=stop_loss,
@@ -155,6 +157,7 @@ class FVGDojiEngine:
                 self._log(
                     "fvg_expired",
                     {
+                        "symbol": bar.symbol or self._symbol,
                         "fvg_id": fvg.fvg_id,
                         "direction": fvg.direction.value,
                         "age_bars": age,
@@ -175,6 +178,7 @@ class FVGDojiEngine:
                 self._log(
                     "fvg_invalidated",
                     {
+                        "symbol": bar.symbol or self._symbol,
                         "fvg_id": fvg.fvg_id,
                         "direction": fvg.direction.value,
                         "close": bar.close,
@@ -252,6 +256,7 @@ class FVGDojiEngine:
                     self._log(
                         "signal_rejected",
                         {
+                            "symbol": candidate_sig.symbol,
                             "signal_id": candidate_sig.signal_id,
                             "fvg_id": target_fvg.fvg_id,
                             "reason": regime_rejection.value,
@@ -277,6 +282,7 @@ class FVGDojiEngine:
                     self._log(
                         "signal_rejected",
                         {
+                            "symbol": candidate_sig.symbol,
                             "signal_id": candidate_sig.signal_id,
                             "fvg_id": target_fvg.fvg_id,
                             "reason": RejectionReason.STOP_DISTANCE_BOUNDS.value,
@@ -293,6 +299,7 @@ class FVGDojiEngine:
                     self._log(
                         "signal_triggered",
                         {
+                            "symbol": candidate_sig.symbol,
                             "signal_id": candidate_sig.signal_id,
                             "fvg_id": target_fvg.fvg_id,
                             "side": candidate_sig.side.value,
@@ -328,6 +335,7 @@ class FVGDojiEngine:
                 self._log(
                     "fvg_created",
                     {
+                        "symbol": bar.symbol or self._symbol,
                         "fvg_id": zone.fvg_id,
                         "direction": zone.direction.value,
                         "bottom": zone.bottom,
@@ -350,6 +358,7 @@ class FVGDojiEngine:
                 self._log(
                     "fvg_created",
                     {
+                        "symbol": bar.symbol or self._symbol,
                         "fvg_id": zone.fvg_id,
                         "direction": zone.direction.value,
                         "bottom": zone.bottom,

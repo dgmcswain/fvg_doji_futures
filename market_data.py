@@ -160,11 +160,7 @@ class SchwabMarketDataFeed:
         # Latest in-progress CHART_FUTURES candle per symbol (emitted strictly on close)
         self._pending_chart_bars: dict[str, tuple[int, Bar]] = {}
         self._chart_bars_seen: set[str] = set()
-        self._tick_bar_builder = TickBarBuilder(
-            ltf_minutes=strategy_config.ltf_minutes,
-            symbol=self._resolved_symbol,
-            tz_name=tz_name,
-        )
+        self._tick_bar_builders: dict[str, TickBarBuilder] = {}
 
     def _build_subscription_list(self) -> list[str]:
         now = self._clock.now()
@@ -297,9 +293,17 @@ class SchwabMarketDataFeed:
                                 symbol=sym,
                             )
                             events.append(trade)
-                            # Fallback tick-to-bar aggregation if CHART_FUTURES is not arriving
-                            if sym == self._resolved_symbol and sym not in self._chart_bars_seen:
-                                closed_bar = self._tick_bar_builder.update(trade)
+                            # Fallback tick-to-bar aggregation per symbol if CHART_FUTURES is not arriving
+                            if sym not in self._chart_bars_seen:
+                                builder = self._tick_bar_builders.get(sym)
+                                if builder is None:
+                                    builder = TickBarBuilder(
+                                        ltf_minutes=self._strategy.ltf_minutes,
+                                        symbol=sym,
+                                        tz_name=self._tz_name,
+                                    )
+                                    self._tick_bar_builders[sym] = builder
+                                closed_bar = builder.update(trade)
                                 if closed_bar is not None:
                                     events.append(closed_bar)
 
@@ -451,8 +455,15 @@ class SchwabMarketDataFeed:
             return []
 
     async def fetch_warmup_bars(self, count: int) -> list[Bar]:
-        """One-time startup bootstrap of historical LTF bars for the active futures symbol."""
-        return await self.fetch_bars_for_symbol(self._resolved_symbol, count)
+        """One-time startup bootstrap of historical LTF bars for ALL subscribed symbols."""
+        if len(self._subscribed_symbols) <= 1:
+            return await self.fetch_bars_for_symbol(self._resolved_symbol, count)
+        by_sym = await self.fetch_radar_warmup_bars(count)
+        merged: list[Bar] = []
+        for sym_bars in by_sym.values():
+            merged.extend(sym_bars)
+        merged.sort(key=lambda b: b.timestamp)
+        return merged
 
     async def fetch_radar_warmup_bars(self, count: int = 200) -> dict[str, list[Bar]]:
         """Backfill recent historical bars for all subscribed SPX/QQQ Radar symbols on startup."""

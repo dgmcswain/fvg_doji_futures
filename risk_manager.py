@@ -36,7 +36,14 @@ class RiskManager:
         return aware.astimezone(self._tz).time()
 
     def is_in_session(self, now: datetime) -> bool:
-        """Return True if now falls within [session_start_et, session_end_et]."""
+        """Return True if now falls within the allowed trading window.
+
+        When ``allow_24h_trading`` is enabled, entries are permitted around the clock
+        across CME Globex + RTH except during the pre-halt/maintenance window
+        ``[auto_flatten_et, 18:00 ET)``.
+        """
+        if self._cfg.allow_24h_trading:
+            return not self.should_flatten(now)
         local_t = self._to_local_time(now)
         return self._cfg.session_start_et <= local_t <= self._cfg.session_end_et
 
@@ -65,7 +72,8 @@ class RiskManager:
             return self._cfg.fixed_contracts
 
         stop_distance_pts = float(abs(signal.signal_price - signal.stop_loss))
-        risk_per_contract_usd = stop_distance_pts * self._contract.point_value
+        point_value = self._contract.point_value_for(signal.symbol) if signal.symbol else self._contract.point_value
+        risk_per_contract_usd = stop_distance_pts * point_value
         if risk_per_contract_usd <= 0.0:
             return 0
         return max(0, int(math.floor(self._cfg.risk_per_trade_usd / risk_per_contract_usd)))
@@ -81,7 +89,12 @@ class RiskManager:
     ) -> tuple[int, RejectionReason | None, str]:
         """Validate all pre-trade risk guardrails and return (qty, rejection_reason, details)."""
         if not self.is_in_session(now):
-            details = f"timestamp {now.isoformat()} outside RTH entry window"
+            window_label = (
+                "24h CME maintenance window"
+                if self._cfg.allow_24h_trading
+                else "RTH entry window"
+            )
+            details = f"timestamp {now.isoformat()} outside {window_label}"
             self._log_reject(signal, RejectionReason.OUTSIDE_SESSION_WINDOW, details, now)
             return 0, RejectionReason.OUTSIDE_SESSION_WINDOW, details
 

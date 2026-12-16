@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from config import BrokerConfig, ContractConfig, ExitConfig
+from config import BrokerConfig, ContractConfig, ExitConfig, extract_root_symbol
 from protocols import (
     Bar,
     BracketOrder,
@@ -23,6 +23,7 @@ from protocols import (
     TradeTick,
     ceil_tick,
     floor_tick,
+    to_ticks,
 )
 
 
@@ -67,9 +68,9 @@ class PaperBroker:
         self._positions: list[Position] = []
         self._fills: list[FillEvent] = []
 
-        self._last_quote: QuoteTick | None = None
-        self._last_trade: TradeTick | None = None
-        self._last_bar_close: Decimal | None = None
+        self._last_quote_by_sym: dict[str, QuoteTick] = {}
+        self._last_trade_by_sym: dict[str, TradeTick] = {}
+        self._last_bar_close_by_sym: dict[str, Decimal] = {}
 
         self._starting_balance_usd: float = broker_config.paper_starting_balance_usd
         self._cumulative_realized_pnl_usd: float = 0.0
@@ -128,15 +129,35 @@ class PaperBroker:
         """Return net realized daily PnL in USD after commissions."""
         return self._daily_realized_pnl_usd
 
+    def _sym_key(self, symbol: str) -> str:
+        if not symbol:
+            return self._contract.active_root
+        return extract_root_symbol(symbol, self._contract.symbol.keys())
+
+    def _tick_size_for(self, symbol: str) -> Decimal:
+        try:
+            return self._contract.tick_size_for(symbol) if symbol else self._tick_size
+        except KeyError:
+            return self._tick_size
+
+    def _slippage_for(self, symbol: str) -> Decimal:
+        return Decimal(self._contract.slippage_ticks) * self._tick_size_for(symbol)
+
+    def _point_value_for(self, symbol: str) -> float:
+        try:
+            return self._contract.point_value_for(symbol) if symbol else self._contract.point_value
+        except KeyError:
+            return self._contract.point_value
+
     def daily_unrealized_pnl_usd(self) -> float:
         """Compute live mark-to-market unrealized PnL using bid (longs) and ask (shorts)."""
         unrealized = 0.0
         for pos in self._positions:
-            mark = self._mark_price_for_exit(pos.side)
+            mark = self._mark_price_for_exit(pos.side, pos.symbol)
             if mark is None:
                 continue
             pts = (mark - pos.entry_price) if pos.side == Side.BUY else (pos.entry_price - mark)
-            unrealized += float(pts) * self._contract.point_value * pos.quantity
+            unrealized += float(pts) * self._point_value_for(pos.symbol) * pos.quantity
         return unrealized
 
     def consecutive_losses(self) -> int:
@@ -149,12 +170,15 @@ class PaperBroker:
         self._daily_realized_pnl_usd = 0.0
         self._consecutive_losses = 0
 
-    def _mark_price_for_exit(self, side: Side) -> Decimal | None:
-        if self._last_quote is not None:
-            return self._last_quote.bid if side == Side.BUY else self._last_quote.ask
-        if self._last_trade is not None:
-            return self._last_trade.price
-        return self._last_bar_close
+    def _mark_price_for_exit(self, side: Side, symbol: str = "") -> Decimal | None:
+        key = self._sym_key(symbol)
+        q = self._last_quote_by_sym.get(key)
+        if q is not None:
+            return q.bid if side == Side.BUY else q.ask
+        t = self._last_trade_by_sym.get(key)
+        if t is not None:
+            return t.price
+        return self._last_bar_close_by_sym.get(key)
 
     def _record_fill(self, fill: FillEvent) -> None:
         self._fills.append(fill)
@@ -214,7 +238,7 @@ class PaperBroker:
     ) -> FillEvent:
         exit_side = Side.SELL if pos.side == Side.BUY else Side.BUY
         pts = (exit_price - pos.entry_price) if pos.side == Side.BUY else (pos.entry_price - exit_price)
-        gross_pnl = float(pts) * self._contract.point_value * pos.quantity
+        gross_pnl = float(pts) * self._point_value_for(pos.symbol) * pos.quantity
         exit_comm = self._contract.commission_per_side_usd * pos.quantity
         entry_comm = self._contract.commission_per_side_usd * pos.quantity
         # Entry commission was already deducted on entry; net trade PnL accounts for both sides.
@@ -248,10 +272,11 @@ class PaperBroker:
         eligible_at = order.submitted_at + self._latency
 
         if self._fill_on_close and self._broker_cfg.simulated_latency_ms == 0:
+            slip = self._slippage_for(order.symbol)
             fill_px = (
-                order.entry_price + self._slippage
+                order.entry_price + slip
                 if order.side == Side.BUY
-                else order.entry_price - self._slippage
+                else order.entry_price - slip
             )
             self._activate_position(order, fill_px, order.submitted_at)
             return order.order_id
@@ -289,23 +314,92 @@ class PaperBroker:
         self.cancel_all_orders()
         fills: list[FillEvent] = []
         for pos in self._positions:
-            mark = self._mark_price_for_exit(pos.side) or pos.entry_price
-            exit_px = mark - self._slippage if pos.side == Side.BUY else mark + self._slippage
+            mark = self._mark_price_for_exit(pos.side, pos.symbol) or pos.entry_price
+            slip = self._slippage_for(pos.symbol)
+            exit_px = mark - slip if pos.side == Side.BUY else mark + slip
             fills.append(self._close_position(pos, exit_px, timestamp, reason))
         self._positions.clear()
         return fills
 
+    def close_positions_for_symbol(
+        self,
+        symbol: str,
+        timestamp: datetime,
+        reason: ExitReason = ExitReason.REGIME_FLIP,
+    ) -> list[FillEvent]:
+        """Cancel pending entries and close open positions strictly for the matching root symbol."""
+        target_key = self._sym_key(symbol)
+        self._pending_entries = [
+            p for p in self._pending_entries if self._sym_key(p.order.symbol) != target_key
+        ]
+        fills: list[FillEvent] = []
+        remaining: list[Position] = []
+        for pos in self._positions:
+            if self._sym_key(pos.symbol) != target_key:
+                remaining.append(pos)
+                continue
+            mark = self._mark_price_for_exit(pos.side, pos.symbol) or pos.entry_price
+            slip = self._slippage_for(pos.symbol)
+            exit_px = mark - slip if pos.side == Side.BUY else mark + slip
+            fills.append(self._close_position(pos, exit_px, timestamp, reason))
+        self._positions = remaining
+        return fills
+
+    def live_entry_price_for(self, symbol: str, side: Side) -> Decimal | None:
+        """Return latest live L1 entry quote (ask for BUY, bid for SELL) for a symbol."""
+        q = self._last_quote_by_sym.get(self._sym_key(symbol))
+        if q is None:
+            return None
+        return q.ask if side == Side.BUY else q.bid
+
+    def _entry_drift_violation(self, order: BracketOrder, raw_quote_px: Decimal) -> str | None:
+        """Return violation message if live L1 quote breached drift cap or invalidated bracket."""
+        max_drift = self._broker_cfg.max_entry_drift_ticks
+        tick = self._tick_size_for(order.symbol)
+        if order.side == Side.BUY:
+            if raw_quote_px <= order.stop_loss:
+                return f"live ask {raw_quote_px} already <= stop_loss {order.stop_loss}"
+            if raw_quote_px >= order.take_profit:
+                return f"live ask {raw_quote_px} already >= take_profit {order.take_profit}"
+        else:
+            if raw_quote_px >= order.stop_loss:
+                return f"live bid {raw_quote_px} already >= stop_loss {order.stop_loss}"
+            if raw_quote_px <= order.take_profit:
+                return f"live bid {raw_quote_px} already <= take_profit {order.take_profit}"
+        if max_drift > 0:
+            drift = to_ticks(abs(raw_quote_px - order.entry_price), tick)
+            if drift > max_drift:
+                return f"live quote {raw_quote_px} drifted {drift}t > max {max_drift}t from signal {order.entry_price}"
+        return None
+
     def _try_fill_pending_from_quote(self, quote: QuoteTick) -> list[FillEvent]:
+        quote_key = self._sym_key(quote.symbol)
         fills: list[FillEvent] = []
         remaining: list[_PendingEntry] = []
         for pending in self._pending_entries:
-            if quote.timestamp < pending.eligible_at:
+            if self._sym_key(pending.order.symbol) != quote_key or quote.timestamp < pending.eligible_at:
                 remaining.append(pending)
                 continue
+            raw_px = quote.ask if pending.order.side == Side.BUY else quote.bid
+            violation = self._entry_drift_violation(pending.order, raw_px)
+            if violation is not None:
+                if self._logger is not None:
+                    self._logger.log(
+                        "order_rejected_drift",
+                        {
+                            "order_id": pending.order.order_id,
+                            "signal_id": pending.order.signal_id,
+                            "symbol": pending.order.symbol,
+                            "details": violation,
+                        },
+                        timestamp=quote.timestamp,
+                    )
+                continue
+            slip = self._slippage_for(pending.order.symbol)
             fill_px = (
-                quote.ask + self._slippage
+                raw_px + slip
                 if pending.order.side == Side.BUY
-                else quote.bid - self._slippage
+                else raw_px - slip
             )
             fills.append(self._activate_position(pending.order, fill_px, quote.timestamp))
         self._pending_entries = remaining
@@ -348,15 +442,16 @@ class PaperBroker:
         be_armed = pos.breakeven_armed
         trail_armed = pos.trailing_armed
 
+        tick = self._tick_size_for(pos.symbol)
         if cfg.breakeven_enabled and not be_armed and r_multiple >= cfg.breakeven_trigger_r:
-            offset = Decimal(cfg.breakeven_offset_ticks) * self._tick_size
+            offset = Decimal(cfg.breakeven_offset_ticks) * tick
             if pos.side == Side.BUY:
-                be_sl = ceil_tick(pos.entry_price + offset, self._tick_size)
+                be_sl = ceil_tick(pos.entry_price + offset, tick)
                 if be_sl > new_sl:
                     new_sl = be_sl
                     be_armed = True
             else:
-                be_sl = floor_tick(pos.entry_price - offset, self._tick_size)
+                be_sl = floor_tick(pos.entry_price - offset, tick)
                 if be_sl < new_sl:
                     new_sl = be_sl
                     be_armed = True
@@ -373,15 +468,15 @@ class PaperBroker:
                 )
 
         if cfg.trailing_stop_enabled and (trail_armed or r_multiple >= cfg.trailing_activation_r):
-            trail_dist = Decimal(cfg.trailing_distance_ticks) * self._tick_size
+            trail_dist = Decimal(cfg.trailing_distance_ticks) * tick
             old_sl = new_sl
             if pos.side == Side.BUY:
-                cand_sl = floor_tick(best_px - trail_dist, self._tick_size)
+                cand_sl = floor_tick(best_px - trail_dist, tick)
                 if cand_sl > new_sl:
                     new_sl = cand_sl
                     trail_armed = True
             else:
-                cand_sl = ceil_tick(best_px + trail_dist, self._tick_size)
+                cand_sl = ceil_tick(best_px + trail_dist, tick)
                 if cand_sl < new_sl:
                     new_sl = cand_sl
                     trail_armed = True
@@ -408,14 +503,19 @@ class PaperBroker:
 
     def on_quote(self, quote: QuoteTick) -> list[FillEvent]:
         """Evaluate pending entries, OCO stops/limits, and dynamic stops against live L1 BBO."""
-        self._last_quote = quote
+        quote_key = self._sym_key(quote.symbol)
+        self._last_quote_by_sym[quote_key] = quote
         fills = self._try_fill_pending_from_quote(quote)
 
         remaining_positions: list[Position] = []
         for pos in self._positions:
+            if self._sym_key(pos.symbol) != quote_key:
+                remaining_positions.append(pos)
+                continue
+            slip = self._slippage_for(pos.symbol)
             if pos.side == Side.BUY:
                 if quote.bid <= pos.stop_loss:
-                    exit_px = quote.bid - self._slippage
+                    exit_px = quote.bid - slip
                     fills.append(
                         self._close_position(pos, exit_px, quote.timestamp, self._stop_exit_reason(pos))
                     )
@@ -428,7 +528,7 @@ class PaperBroker:
                 remaining_positions.append(self._apply_dynamic_stops(pos, quote.bid, quote.timestamp))
             else:
                 if quote.ask >= pos.stop_loss:
-                    exit_px = quote.ask + self._slippage
+                    exit_px = quote.ask + slip
                     fills.append(
                         self._close_position(pos, exit_px, quote.timestamp, self._stop_exit_reason(pos))
                     )
@@ -445,29 +545,51 @@ class PaperBroker:
 
     def on_trade(self, trade: TradeTick) -> list[FillEvent]:
         """Evaluate stop triggers, conservative trade-through TP fills, and dynamic stops on live trades."""
-        self._last_trade = trade
+        trade_key = self._sym_key(trade.symbol)
+        self._last_trade_by_sym[trade_key] = trade
+        last_quote = self._last_quote_by_sym.get(trade_key)
         fills: list[FillEvent] = []
 
-        if self._last_quote is not None and self._pending_entries:
+        if last_quote is not None and self._pending_entries:
             remaining: list[_PendingEntry] = []
             for pending in self._pending_entries:
-                if trade.timestamp < pending.eligible_at:
+                if self._sym_key(pending.order.symbol) != trade_key or trade.timestamp < pending.eligible_at:
                     remaining.append(pending)
                     continue
+                raw_px = last_quote.ask if pending.order.side == Side.BUY else last_quote.bid
+                violation = self._entry_drift_violation(pending.order, raw_px)
+                if violation is not None:
+                    if self._logger is not None:
+                        self._logger.log(
+                            "order_rejected_drift",
+                            {
+                                "order_id": pending.order.order_id,
+                                "signal_id": pending.order.signal_id,
+                                "symbol": pending.order.symbol,
+                                "details": violation,
+                            },
+                            timestamp=trade.timestamp,
+                        )
+                    continue
+                slip = self._slippage_for(pending.order.symbol)
                 fill_px = (
-                    self._last_quote.ask + self._slippage
+                    raw_px + slip
                     if pending.order.side == Side.BUY
-                    else self._last_quote.bid - self._slippage
+                    else raw_px - slip
                 )
                 fills.append(self._activate_position(pending.order, fill_px, trade.timestamp))
             self._pending_entries = remaining
 
         remaining_positions: list[Position] = []
         for pos in self._positions:
+            if self._sym_key(pos.symbol) != trade_key:
+                remaining_positions.append(pos)
+                continue
+            slip = self._slippage_for(pos.symbol)
             if pos.side == Side.BUY:
                 if trade.price <= pos.stop_loss:
-                    base = self._last_quote.bid if self._last_quote is not None else trade.price
-                    exit_px = min(base, pos.stop_loss) - self._slippage
+                    base = last_quote.bid if last_quote is not None else trade.price
+                    exit_px = min(base, pos.stop_loss) - slip
                     fills.append(
                         self._close_position(pos, exit_px, trade.timestamp, self._stop_exit_reason(pos))
                     )
@@ -479,8 +601,8 @@ class PaperBroker:
                     continue
             else:
                 if trade.price >= pos.stop_loss:
-                    base = self._last_quote.ask if self._last_quote is not None else trade.price
-                    exit_px = max(base, pos.stop_loss) + self._slippage
+                    base = last_quote.ask if last_quote is not None else trade.price
+                    exit_px = max(base, pos.stop_loss) + slip
                     fills.append(
                         self._close_position(pos, exit_px, trade.timestamp, self._stop_exit_reason(pos))
                     )
@@ -497,25 +619,31 @@ class PaperBroker:
 
     def on_bar(self, bar: Bar) -> list[FillEvent]:
         """Bar-driven matching for historical backtests (SL-first tie-breaker, then dynamic stop ratchet)."""
-        self._last_bar_close = bar.close
+        bar_key = self._sym_key(bar.symbol)
+        self._last_bar_close_by_sym[bar_key] = bar.close
         fills: list[FillEvent] = []
 
         if self._pending_entries:
             remaining: list[_PendingEntry] = []
             for pending in self._pending_entries:
-                if bar.timestamp <= pending.order.submitted_at:
+                if self._sym_key(pending.order.symbol) != bar_key or bar.timestamp <= pending.order.submitted_at:
                     remaining.append(pending)
                     continue
+                slip = self._slippage_for(pending.order.symbol)
                 fill_px = (
-                    bar.open + self._slippage
+                    bar.open + slip
                     if pending.order.side == Side.BUY
-                    else bar.open - self._slippage
+                    else bar.open - slip
                 )
                 fills.append(self._activate_position(pending.order, fill_px, bar.timestamp))
             self._pending_entries = remaining
 
         remaining_positions: list[Position] = []
         for pos in self._positions:
+            if self._sym_key(pos.symbol) != bar_key:
+                remaining_positions.append(pos)
+                continue
+            slip = self._slippage_for(pos.symbol)
             if pos.side == Side.BUY:
                 hit_sl = bar.low <= pos.stop_loss
                 hit_tp = bar.high >= pos.take_profit
@@ -525,9 +653,9 @@ class PaperBroker:
 
             if hit_sl:
                 exit_px = (
-                    pos.stop_loss - self._slippage
+                    pos.stop_loss - slip
                     if pos.side == Side.BUY
-                    else pos.stop_loss + self._slippage
+                    else pos.stop_loss + slip
                 )
                 fills.append(
                     self._close_position(pos, exit_px, bar.timestamp, self._stop_exit_reason(pos))

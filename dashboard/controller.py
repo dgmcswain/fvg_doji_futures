@@ -459,13 +459,7 @@ class FuturesBotController:
                 orig_warmup(bars)
 
             async def _tapped_fetch_warmup(count: int) -> list[Bar]:
-                active_bars = await orig_fetch_warmup(max(count, 200))
-                if hasattr(orchestrator._feed, "fetch_radar_warmup_bars"):
-                    radar_bars = await orchestrator._feed.fetch_radar_warmup_bars(max(count, 200))
-                    for _sym, sym_bars in radar_bars.items():
-                        for b in sym_bars:
-                            self.ingest_live_market_event(b)
-                return active_bars
+                return await orig_fetch_warmup(max(count, 200))
 
             orchestrator.handle_event = _tapped_handle  # type: ignore[method-assign]
             orchestrator.warmup_with_bars = _tapped_warmup  # type: ignore[method-assign]
@@ -490,8 +484,11 @@ class FuturesBotController:
                 "bot_started",
                 {
                     "execution_mode": settings.broker.execution_mode.value,
-                    "active_symbol": settings.contract.active_symbol,
-                    "resolved_symbol": settings.contract.resolve_contract_symbol(self._clock.now()),
+                    "symbols": list(settings.contract.symbol.keys()),
+                    "resolved_symbols": [
+                        settings.contract.resolve_contract_symbol(self._clock.now(), symbol=r)
+                        for r in settings.contract.symbol
+                    ],
                     "regime_mode": settings.regime.mode.value,
                 },
                 timestamp=self._clock.now(),
@@ -605,6 +602,7 @@ class FuturesBotController:
                 "tokens_db_path": tokens_db_path.as_posix(),
                 "provider": settings.broker.provider,
                 "stream_all_symbols": settings.broker.stream_all_symbols,
+                "symbols": list(settings.contract.symbol.keys()),
                 "active_root": settings.contract.active_root,
                 "resolved_symbol": resolved_sym,
                 "regime_mode": settings.regime.mode.value,
@@ -749,7 +747,9 @@ class FuturesBotController:
     def get_candles(self, symbol: str, timeframe: str = "1M") -> dict[str, Any]:
         """Return raw OHLCV candles and active FVG overlays for a symbol (strictly real data)."""
         settings = self.load_current_settings()
-        root = settings.contract.active_root
+        from config import extract_root_symbol
+
+        root = extract_root_symbol(symbol, settings.contract.symbol.keys())
         resolved = settings.contract.resolve_contract_symbol(self._clock.now(), symbol=symbol)
         with self._lock:
             bars = list(
@@ -761,6 +761,11 @@ class FuturesBotController:
             fvgs: list[dict[str, Any]] = []
             regime_snap: dict[str, Any] = {"state": RegimeState.NEUTRAL.value}
             if self._orchestrator is not None:
+                sym_fvgs = (
+                    self._orchestrator.active_fvgs_for(symbol)
+                    if hasattr(self._orchestrator, "active_fvgs_for")
+                    else self._orchestrator._strategy.active_fvgs()
+                )
                 fvgs = [
                     {
                         "fvg_id": z.fvg_id,
@@ -769,9 +774,13 @@ class FuturesBotController:
                         "top": float(z.top),
                         "created_at": z.created_at.isoformat(),
                     }
-                    for z in self._orchestrator._strategy.active_fvgs()
+                    for z in sym_fvgs
                 ]
-                snap = self._orchestrator._regime_filter.current_snapshot()
+                snap = (
+                    self._orchestrator.regime_snapshot_for(symbol)
+                    if hasattr(self._orchestrator, "regime_snapshot_for")
+                    else self._orchestrator._regime_filter.current_snapshot()
+                )
                 regime_snap = to_json_safe(asdict(snap))
 
         # Resample raw bars cleanly if user selects 5M/15M on chart
@@ -882,6 +891,7 @@ class FuturesBotController:
             consec_losses = 0
             feed_stale = False
 
+            regime_by_symbol: dict[str, dict[str, Any]] = {}
             if orch is not None:
                 broker = orch._broker
                 realized_pnl = round(broker.daily_realized_pnl_usd(), 2)
@@ -892,16 +902,30 @@ class FuturesBotController:
                 snap = orch._regime_filter.current_snapshot()
                 regime_snap = to_json_safe(asdict(snap))
 
+                for root_sym in settings.contract.symbol:
+                    sym_snap = (
+                        orch.regime_snapshot_for(root_sym)
+                        if hasattr(orch, "regime_snapshot_for")
+                        else snap
+                    )
+                    regime_by_symbol[root_sym] = to_json_safe(asdict(sym_snap))
+
+                all_fvgs = (
+                    orch.all_active_fvgs()
+                    if hasattr(orch, "all_active_fvgs")
+                    else [(settings.contract.active_root, z) for z in orch._strategy.active_fvgs()]
+                )
                 active_fvgs = [
                     {
+                        "symbol": fvg_root,
                         "fvg_id": z.fvg_id,
                         "direction": z.direction.value,
                         "bottom": float(z.bottom),
                         "top": float(z.top),
-                        "size_ticks": int((z.top - z.bottom) / settings.contract.tick_size),
+                        "size_ticks": int((z.top - z.bottom) / settings.contract.tick_size_for(fvg_root)),
                         "created_at": z.created_at.isoformat(),
                     }
-                    for z in orch._strategy.active_fvgs()
+                    for fvg_root, z in all_fvgs
                 ]
 
                 for pos in broker.open_positions():
@@ -928,12 +952,17 @@ class FuturesBotController:
                         }
                     )
 
-            # Build SPX & QQQ Futures Radar (strictly real-time quotes if connected; None if disconnected)
+            # Build SPX & QQQ Futures Radar (ALL configured symbols actively tracked & traded)
             radar: list[dict[str, Any]] = []
             for root_sym, spec in settings.contract.symbol.items():
                 resolved_code = settings.contract.resolve_contract_symbol(now, symbol=root_sym)
                 q = self._live_quotes.get(resolved_code) or self._live_quotes.get(root_sym) or {}
-                is_active = root_sym == settings.contract.active_root
+                sym_reg = regime_by_symbol.get(root_sym, {"state": RegimeState.NEUTRAL.value})
+                sym_fvg_count = (
+                    len(orch.active_fvgs_for(root_sym))
+                    if orch is not None and hasattr(orch, "active_fvgs_for")
+                    else sum(1 for z in active_fvgs if z.get("symbol") == root_sym)
+                )
                 radar.append(
                     {
                         "root": root_sym,
@@ -943,12 +972,12 @@ class FuturesBotController:
                         "tick_size": float(spec.tick_size),
                         "point_value": settings.contract.point_value_for(root_sym),
                         "tick_value_usd": round(float(spec.tick_size) * settings.contract.point_value_for(root_sym), 2),
-                        "active": is_active,
+                        "active": True,
                         "mark": q.get("mark"),
                         "bid": q.get("bid"),
                         "ask": q.get("ask"),
-                        "regime_state": regime_snap["state"] if is_active else "STANDBY",
-                        "active_fvg_count": len(active_fvgs) if is_active else 0,
+                        "regime_state": sym_reg["state"] if orch is not None else "STANDBY",
+                        "active_fvg_count": sym_fvg_count,
                     }
                 )
 
@@ -1053,6 +1082,7 @@ class FuturesBotController:
                 "filter_value_added_usd": cf_summary["filter_value_added_usd"],
             },
             "regime": regime_snap,
+            "regime_by_symbol": regime_by_symbol,
             "radar": radar,
             "active_fvgs": active_fvgs,
             "positions": positions,

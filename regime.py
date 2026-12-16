@@ -196,6 +196,7 @@ class EmaRegimeFilter:
             self._logger.log(
                 "regime_transition",
                 {
+                    "symbol": bar.symbol,
                     "source": f"EMA_{self._timeframe}",
                     "from_state": prev_state.value,
                     "to_state": state.value,
@@ -335,6 +336,7 @@ class HeikinAshiRegimeFilter:
             self._logger.log(
                 "regime_transition",
                 {
+                    "symbol": bar.symbol,
                     "source": "HTF_HA",
                     "from_state": prev_state.value,
                     "to_state": state.value,

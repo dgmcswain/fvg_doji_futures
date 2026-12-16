@@ -46,6 +46,7 @@ class RejectionReason(str, Enum):
     ZERO_CONTRACT_SIZE = "ZERO_CONTRACT_SIZE"
     CONFLICTING_FVG = "CONFLICTING_FVG"
     STALE_FEED = "STALE_FEED"
+    ENTRY_DRIFT_EXCEEDED = "ENTRY_DRIFT_EXCEEDED"
 
 
 class ExitReason(str, Enum):

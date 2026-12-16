@@ -539,8 +539,9 @@
               <canvas id="terminal-chart-canvas"></canvas>
             </div>
             <div class="ha-regime-strip">
-              <span><strong>HTF HEIKIN-ASHI REGIME (ISOLATED):</strong> <span id="ha-strip-state" class="bias-pill bias-neutral">NEUTRAL</span></span>
-              <span>Body Ratio: <strong id="ha-strip-body">--</strong></span>
+              <span><strong>REGIME GATE:</strong> <span id="ha-strip-state" class="bias-pill bias-neutral">NEUTRAL</span></span>
+              <span>EMA: <strong id="ha-strip-ema">--</strong></span>
+              <span>HA Body: <strong id="ha-strip-body">--</strong></span>
               <span>Upper Wick: <strong id="ha-strip-uwick">--</strong></span>
               <span>Lower Wick: <strong id="ha-strip-lwick">--</strong></span>
               <span>HTF Bars: <strong id="ha-strip-bars">0</strong></span>
@@ -697,9 +698,9 @@
             <span class="badge badge-green" id="card-kill-badge">ARMED</span>
           </div>
           <div class="kv-list">
-            <div class="kv-row"><span class="kv-key">RTH Entry Window</span><span class="kv-val" id="risk-window">09:30 &ndash; 15:45 ET</span></div>
+            <div class="kv-row"><span class="kv-key">Entry Window</span><span class="kv-val" id="risk-window">09:30 &ndash; 15:45 ET</span></div>
             <div class="kv-row"><span class="kv-key">CME Auto-Flatten</span><span class="kv-val" id="risk-flatten">16:45 ET (pre-17:00 halt)</span></div>
-            <div class="kv-row"><span class="kv-key">Sizing / Risk Cap</span><span class="kv-val" id="risk-sizing">RISK_USD / $100</span></div>
+            <div class="kv-row"><span class="kv-key">Sizing / Max Open</span><span class="kv-val" id="risk-sizing">RISK_USD / $100 • Max 10</span></div>
             <div class="kv-row"><span class="kv-key">Consecutive Losses</span><span class="kv-val" id="risk-consec">0 / 3</span></div>
             <div class="kv-row"><span class="kv-key">Daily Loss Budget Used</span><span class="kv-val" id="risk-loss-used">$0.00 / $300.00</span></div>
           </div>
@@ -734,12 +735,8 @@
           <div class="card" style="background:var(--bg-card-alt);">
             <div class="card-title">[contract] SPX &amp; QQQ Universe</div>
             <div class="form-group">
-              <label><span>contract.active_symbol</span><span class="cfg-current-pill" id="cur-contract-active_symbol">{{ cfg.contract.active_symbol }}</span></label>
-              <select id="cfg-contract-active_symbol" class="form-control">
-                {% for sym in cfg.contract.symbol.keys() %}
-                <option value="{{ sym }}" {% if cfg.contract.active_symbol == sym %}selected{% endif %}>{{ sym }}</option>
-                {% endfor %}
-              </select>
+              <label><span>[contract.symbol] Active Universe</span><span class="cfg-current-pill">{{ cfg.contract.symbol.keys() | list | length }} SYMBOLS</span></label>
+              <input type="text" class="form-control" value="{{ cfg.contract.symbol.keys() | join(', ') }} (all actively traded)" readonly />
             </div>
             <div class="form-group">
               <label><span>contract.roll_days_before_expiry</span><span class="cfg-current-pill" id="cur-contract-roll_days_before_expiry">{{ cfg.contract.roll_days_before_expiry }}</span></label>
@@ -828,8 +825,11 @@
               </select>
             </div>
             <div class="form-group">
-              <label><span>broker.paper_starting_balance_usd</span><span class="cfg-current-pill" id="cur-broker-paper_starting_balance_usd">{{ cfg.broker.paper_starting_balance_usd }}</span></label>
-              <input type="number" step="500" id="cfg-broker-paper_starting_balance_usd" class="form-control" value="{{ cfg.broker.paper_starting_balance_usd }}" />
+              <label><span>broker.paper_starting_balance_usd / max_entry_drift_ticks</span><span class="cfg-current-pill">{{ cfg.broker.paper_starting_balance_usd }} / {{ cfg.broker.max_entry_drift_ticks }}t</span></label>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+                <input type="number" step="500" id="cfg-broker-paper_starting_balance_usd" class="form-control" value="{{ cfg.broker.paper_starting_balance_usd }}" />
+                <input type="number" id="cfg-broker-max_entry_drift_ticks" class="form-control" value="{{ cfg.broker.max_entry_drift_ticks }}" />
+              </div>
             </div>
             <div class="form-group">
               <label><span>risk.sizing_mode</span><span class="cfg-current-pill" id="cur-risk-sizing_mode">{{ cfg.risk.sizing_mode }}</span></label>
@@ -847,8 +847,18 @@
               <input type="number" step="25" id="cfg-risk-max_daily_loss_usd" class="form-control" value="{{ cfg.risk.max_daily_loss_usd }}" />
             </div>
             <div class="form-group">
-              <label><span>risk.max_consecutive_losses</span><span class="cfg-current-pill" id="cur-risk-max_consecutive_losses">{{ cfg.risk.max_consecutive_losses }}</span></label>
-              <input type="number" id="cfg-risk-max_consecutive_losses" class="form-control" value="{{ cfg.risk.max_consecutive_losses }}" />
+              <label><span>risk.max_consecutive_losses / max_concurrent_positions</span><span class="cfg-current-pill">{{ cfg.risk.max_consecutive_losses }} / {{ cfg.risk.max_concurrent_positions }}</span></label>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+                <input type="number" id="cfg-risk-max_consecutive_losses" class="form-control" value="{{ cfg.risk.max_consecutive_losses }}" />
+                <input type="number" id="cfg-risk-max_concurrent_positions" class="form-control" value="{{ cfg.risk.max_concurrent_positions }}" />
+              </div>
+            </div>
+            <div class="form-group">
+              <label><span>risk.allow_24h_trading (Globex + RTH)</span><span class="cfg-current-pill" id="cur-risk-allow_24h_trading">{{ cfg.risk.allow_24h_trading }}</span></label>
+              <select id="cfg-risk-allow_24h_trading" class="form-control">
+                <option value="true" {% if cfg.risk.allow_24h_trading %}selected{% endif %}>true (24H Globex + RTH)</option>
+                <option value="false" {% if not cfg.risk.allow_24h_trading %}selected{% endif %}>false (RTH Only)</option>
+              </select>
             </div>
             <div class="form-group">
               <label><span>risk.session_start_et / session_end_et / auto_flatten_et</span></label>
@@ -1007,7 +1017,9 @@
 
     function fmtPx(val) {
       if (val === null || val === undefined || val === "") return "--";
-      return Number(val).toFixed(2);
+      const n = Number(val);
+      if (!Number.isFinite(n)) return "--";
+      return `$${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     }
 
     function showToast(msg, isError = false) {
@@ -1069,11 +1081,15 @@
       const cumPnl = Number(kpi.cumulative_pnl_usd ?? 0);
       const cumRet = Number(kpi.cumulative_return_pct ?? 0);
 
+      const regBySym = data.regime_by_symbol || {};
+      const selectedReg = regBySym[selectedSymbol] || reg;
+      const symsList = (st.symbols && st.symbols.length) ? st.symbols : (data.radar || []).map(r => r.root);
+
       document.getElementById("kpi-equity").textContent = `$${eq.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-      document.getElementById("kpi-active-contract").textContent = `${st.active_root || "MES"} → ${st.resolved_symbol || "--"}`;
+      document.getElementById("kpi-active-contract").textContent = `ALL ${symsList.length} CME (${symsList.join(", ")})`;
       const regEl = document.getElementById("kpi-regime-state");
-      regEl.textContent = reg.state || "NEUTRAL";
-      regEl.className = `ticker-num ${reg.state === "BULLISH" ? "ticker-green" : reg.state === "BEARISH" ? "ticker-red" : "ticker-gold"}`;
+      regEl.textContent = `${selectedSymbol}: ${selectedReg.state || "NEUTRAL"}`;
+      regEl.className = `ticker-num ${selectedReg.state === "BULLISH" ? "ticker-green" : selectedReg.state === "BEARISH" ? "ticker-red" : "ticker-gold"}`;
 
       const pnlEl = document.getElementById("kpi-day-pnl");
       pnlEl.textContent = `${fmtUsd(kpi.day_pnl_usd)} (${dayRet >= 0 ? "+" : ""}${dayRet.toFixed(2)}%)`;
@@ -1121,14 +1137,15 @@
         `;
       }).join("");
 
-      // HTF HA Regime Strip
+      // Regime Strip (follows currently selected Radar symbol)
       const haStateEl = document.getElementById("ha-strip-state");
-      haStateEl.textContent = reg.state || "NEUTRAL";
-      haStateEl.className = `bias-pill ${regimeBadgeClass(reg.state)}`;
-      document.getElementById("ha-strip-body").textContent = reg.ha_body_ratio != null ? `${(reg.ha_body_ratio * 100).toFixed(1)}%` : "--";
-      document.getElementById("ha-strip-uwick").textContent = reg.ha_upper_wick_ratio != null ? `${(reg.ha_upper_wick_ratio * 100).toFixed(1)}%` : "--";
-      document.getElementById("ha-strip-lwick").textContent = reg.ha_lower_wick_ratio != null ? `${(reg.ha_lower_wick_ratio * 100).toFixed(1)}%` : "--";
-      document.getElementById("ha-strip-bars").textContent = String(reg.htf_bars_seen ?? 0);
+      haStateEl.textContent = `${selectedSymbol}: ${selectedReg.state || "NEUTRAL"}`;
+      haStateEl.className = `bias-pill ${regimeBadgeClass(selectedReg.state)}`;
+      document.getElementById("ha-strip-ema").textContent = selectedReg.ema_value != null ? fmtPx(selectedReg.ema_value) : "--";
+      document.getElementById("ha-strip-body").textContent = selectedReg.ha_body_ratio != null ? `${(selectedReg.ha_body_ratio * 100).toFixed(1)}%` : "--";
+      document.getElementById("ha-strip-uwick").textContent = selectedReg.ha_upper_wick_ratio != null ? `${(selectedReg.ha_upper_wick_ratio * 100).toFixed(1)}%` : "--";
+      document.getElementById("ha-strip-lwick").textContent = selectedReg.ha_lower_wick_ratio != null ? `${(selectedReg.ha_lower_wick_ratio * 100).toFixed(1)}%` : "--";
+      document.getElementById("ha-strip-bars").textContent = String(selectedReg.htf_bars_seen ?? 0);
 
       // Agent Mind Console
       const consoleEl = document.getElementById("agent-mind-console");
@@ -1221,9 +1238,11 @@
       if (ex.hard_daily_loss_flatten) exitParts.push("Hard Loss");
       document.getElementById("prof-exits").textContent = exitParts.length ? exitParts.join(" • ") : "Fixed OCO Only";
 
-      document.getElementById("risk-window").textContent = `${cfg.risk?.session_start_et || "09:30"} – ${cfg.risk?.session_end_et || "15:45"} ET`;
+      document.getElementById("risk-window").textContent = cfg.risk?.allow_24h_trading
+        ? "24H Globex + RTH (ex-halt)"
+        : `${cfg.risk?.session_start_et || "09:30"} – ${cfg.risk?.session_end_et || "15:45"} ET`;
       document.getElementById("risk-flatten").textContent = `${cfg.risk?.auto_flatten_et || "16:45"} ET (pre-17:00 halt)`;
-      document.getElementById("risk-sizing").textContent = `${cfg.risk?.sizing_mode || "RISK_USD"} / $${cfg.risk?.risk_per_trade_usd || 100}`;
+      document.getElementById("risk-sizing").textContent = `${cfg.risk?.sizing_mode || "RISK_USD"} / $${cfg.risk?.risk_per_trade_usd || 100} • Max ${cfg.risk?.max_concurrent_positions || 1}`;
       document.getElementById("risk-consec").textContent = `${kpi.consecutive_losses || 0} / ${kpi.max_consecutive_losses || 3}`;
       document.getElementById("risk-loss-used").textContent = `${fmtUsd(Math.min(0, kpi.day_pnl_usd || 0))} / -$${(kpi.max_daily_loss_usd || 300).toFixed(2)}`;
       document.getElementById("kill-progress-fill").style.width = `${kpi.kill_switch_pct || 0}%`;
@@ -1394,7 +1413,9 @@
 
       let minP = Infinity, maxP = -Infinity;
       viewBars.forEach(b => { minP = Math.min(minP, b.low); maxP = Math.max(maxP, b.high); });
-      fvgs.forEach(z => { minP = Math.min(minP, z.bottom); maxP = Math.max(maxP, z.top); });
+      const barRange = Math.max(maxP - minP, 0.5);
+      const visibleFvgs = fvgs.filter(z => z.top >= minP - barRange * 2 && z.bottom <= maxP + barRange * 2);
+      visibleFvgs.forEach(z => { minP = Math.min(minP, z.bottom); maxP = Math.max(maxP, z.top); });
       const range = Math.max(maxP - minP, 0.5);
       minP -= range * 0.06;
       maxP += range * 0.06;
@@ -1413,8 +1434,12 @@
         ctx.fillText(priceLabel.toFixed(2), w - padR + 6, y + 3);
       }
 
-      // Draw active FVG zones
-      fvgs.forEach(z => {
+      // Draw active FVG zones (clipped strictly to plot area)
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padL, padT, plotW, plotH);
+      ctx.clip();
+      visibleFvgs.forEach(z => {
         const yTop = yOf(z.top);
         const yBot = yOf(z.bottom);
         const isBull = z.direction === "BULLISH";
@@ -1423,6 +1448,7 @@
         ctx.fillRect(padL, yTop, plotW, Math.max(2, yBot - yTop));
         ctx.strokeRect(padL, yTop, plotW, Math.max(2, yBot - yTop));
       });
+      ctx.restore();
 
       // Draw raw LTF candlesticks (min 30 slots so sparse bars stay crisp)
       const slots = Math.max(viewBars.length, 30);
@@ -1473,7 +1499,8 @@
         showToast(data.error || "Failed to start bot", true);
         return;
       }
-      showToast(`Bot started in ${data.status.execution_mode.toUpperCase()} mode (${data.status.resolved_symbol}).`);
+      const symsText = (data.status.symbols || [data.status.resolved_symbol]).join(", ");
+      showToast(`Bot started in ${data.status.execution_mode.toUpperCase()} mode (${symsText}).`);
       refreshOverview();
     }
 
@@ -1495,7 +1522,6 @@
     async function saveStructuredConfig() {
       const updates = {
         contract: {
-          active_symbol: document.getElementById("cfg-contract-active_symbol").value,
           roll_days_before_expiry: Number(document.getElementById("cfg-contract-roll_days_before_expiry").value),
           commission_per_side_usd: Number(document.getElementById("cfg-contract-commission_per_side_usd").value),
           slippage_ticks: Number(document.getElementById("cfg-contract-slippage_ticks").value),
@@ -1522,6 +1548,8 @@
           risk_per_trade_usd: Number(document.getElementById("cfg-risk-risk_per_trade_usd").value),
           max_daily_loss_usd: Number(document.getElementById("cfg-risk-max_daily_loss_usd").value),
           max_consecutive_losses: Number(document.getElementById("cfg-risk-max_consecutive_losses").value),
+          max_concurrent_positions: Number(document.getElementById("cfg-risk-max_concurrent_positions").value),
+          allow_24h_trading: document.getElementById("cfg-risk-allow_24h_trading").value === "true",
           session_start_et: document.getElementById("cfg-risk-session_start_et").value.trim(),
           session_end_et: document.getElementById("cfg-risk-session_end_et").value.trim(),
           auto_flatten_et: document.getElementById("cfg-risk-auto_flatten_et").value.trim(),
@@ -1529,6 +1557,7 @@
         broker: {
           execution_mode: document.getElementById("cfg-broker-execution_mode").value,
           paper_starting_balance_usd: Number(document.getElementById("cfg-broker-paper_starting_balance_usd").value),
+          max_entry_drift_ticks: Number(document.getElementById("cfg-broker-max_entry_drift_ticks").value),
         },
         exit: {
           breakeven_enabled: document.getElementById("cfg-exit-breakeven_enabled").value === "true",

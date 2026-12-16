@@ -3,20 +3,22 @@
 # belong strictly in .env or process environment variables.
 
 [contract]
-active_symbol = "MES"           # Root symbol key in [contract.symbol] (resolved to /MESH27 etc.)
+# All symbols listed under [contract.symbol] are actively streamed, analyzed, and traded.
+# Configured to P5 (highest 18-day walk-forward PnL & 3.64x Ret/DD): NQ E-mini + EMA(50) + 24-45t stops.
 roll_days_before_expiry = 8     # CME equity index roll (~8 calendar days before 3rd Friday)
 default_exchange = "CME"        # Fallback exchange if a symbol maps only to tick_size
-default_point_value = 5.0       # Fallback point value if a symbol maps only to tick_size
-commission_per_side_usd = 0.72  # Modeled per-side commission + exchange fees
+default_point_value = 20.0      # Fallback point value if a symbol maps only to tick_size
+commission_per_side_usd = 2.25  # Realistic CME E-mini per-side commission + exchange fees
 slippage_ticks = 1              # Adverse slippage modeled in paper & backtest fills
 
 [contract.symbol]
-# Cash-settled CME equity index root symbols tracking SPX (S&P 500) and QQQ (Nasdaq-100)
-# Front-month Schwab futures symbols (e.g., /MESH27, /MNQH27) are derived dynamically.
-MES = { tick_size = "0.25", point_value = 5.0, exchange = "CME" }   # Micro E-mini S&P 500 (SPX)
+# Cash-settled CME equity index root symbols tracking QQQ (Nasdaq-100) and SPX (S&P 500)
+# Front-month Schwab futures symbols (e.g., /NQH27) are derived dynamically.
+NQ  = { tick_size = "0.25", point_value = 20.0, exchange = "CME" }  # E-mini Nasdaq-100 (QQQ) — P5 highest PnL
+# Uncomment any additional cash-settled contracts below to trade them simultaneously:
+# MNQ = { tick_size = "0.25", point_value = 2.0,  exchange = "CME" }  # Micro E-mini Nasdaq-100 (QQQ)
 ES  = { tick_size = "0.25", point_value = 50.0, exchange = "CME" }  # E-mini S&P 500 (SPX)
-MNQ = { tick_size = "0.25", point_value = 2.0, exchange = "CME" }   # Micro E-mini Nasdaq-100 (QQQ)
-NQ  = { tick_size = "0.25", point_value = 20.0, exchange = "CME" }  # E-mini Nasdaq-100 (QQQ)
+# MES = { tick_size = "0.25", point_value = 5.0,  exchange = "CME" }  # Micro E-mini S&P 500 (SPX)
 
 [strategy]
 ltf_minutes = 1                 # Lower timeframe for FVG detection & Doji confirmation
@@ -26,12 +28,12 @@ min_doji_range_ticks = 2        # Minimum candle high-low range in ticks to qual
 doji_body_ratio = 0.15          # Max |close - open| / (high - low) for Doji confirmation
 sl_buffer_ticks = 2             # Extra buffer ticks beyond Doji/FVG extreme for stop-loss
 risk_reward = 2.0               # Target R:R multiple
-min_stop_ticks = 4              # Reject overly tight noise stops
-max_stop_ticks = 40             # Reject overly wide stops
+min_stop_ticks = 24             # Reject overly tight noise/friction stops (P5 walk-forward floor)
+max_stop_ticks = 45             # Reject overly wide stops (P5 walk-forward cap)
 clear_fvgs_on_regime_flip = false
 
 [regime]
-mode = "HTF_HA"                 # NONE | EMA | HTF_HA | HTF_HA_EMA
+mode = "EMA"                    # NONE | EMA | HTF_HA | HTF_HA_EMA (P5: LTF EMA-50)
 htf_minutes = 5                 # Recommended 3x-5x LTF (e.g., 1m->5m, 5m->15m)
 ha_warmup_bars = 20             # Closed HTF bars required before leaving NEUTRAL
 ha_confirm_bars = 1             # Consecutive directional HTF HA bars required
@@ -42,11 +44,12 @@ ema_timeframe = "LTF"           # LTF | HTF
 
 [risk]
 sizing_mode = "RISK_USD"        # FIXED | RISK_USD
-fixed_contracts = 1
-risk_per_trade_usd = 100.0
-max_daily_loss_usd = 300.0
-max_consecutive_losses = 3
-max_concurrent_positions = 1
+fixed_contracts = 10
+risk_per_trade_usd = 2000.0
+max_daily_loss_usd = 20000.0
+max_consecutive_losses = 5
+max_concurrent_positions = 10
+allow_24h_trading = true        # Trade 24h Globex + RTH (pauses only during 16:45-18:00 ET CME halt)
 timezone = "America/New_York"
 session_start_et = "09:30"      # RTH entry window start (ET)
 session_end_et = "15:45"        # RTH new-entry cutoff (ET)
@@ -75,6 +78,7 @@ headless_auth = false           # Visible browser by default; set true for headl
 stream_all_symbols = true       # Subscribe LEVELONE_FUTURES for all configured SPX/QQQ symbols
 simulated_latency_ms = 50       # PaperBroker order activation latency in ms
 max_quote_staleness_sec = 5.0   # Pause new entries if live feed stalls longer than this
+max_entry_drift_ticks = 6       # Reject entries if live L1 quote drifted > N ticks from signal close (0=off)
 reconnect_backoff_sec = 2.0     # Base exponential backoff for WebSocket reconnects
 
 [logging]

@@ -219,6 +219,11 @@ class ContractConfig(BaseModel):
         return self
 
     @property
+    def symbols(self) -> tuple[str, ...]:
+        """Return all configured root symbol keys from [contract.symbol]."""
+        return tuple(self.symbol.keys())
+
+    @property
     def active_root(self) -> str:
         """Return the configured root symbol key for active_symbol (e.g., 'MES')."""
         return extract_root_symbol(self.active_symbol, self.symbol.keys())
@@ -339,6 +344,7 @@ class RiskConfig(BaseModel):
     max_daily_loss_usd: float = Field(default=300.0, gt=0.0)
     max_consecutive_losses: int = Field(default=3, ge=1)
     max_concurrent_positions: int = Field(default=1, ge=1)
+    allow_24h_trading: bool = Field(default=False)
     timezone: str = Field(default="America/New_York")
     session_start_et: time = Field(default=time(9, 30))
     session_end_et: time = Field(default=time(15, 45))
@@ -359,6 +365,8 @@ class RiskConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_session_order(self) -> RiskConfig:
+        if self.allow_24h_trading:
+            return self
         if self.session_start_et >= self.session_end_et:
             raise ValueError("session_start_et must be before session_end_et")
         if self.session_end_et >= self.auto_flatten_et:
@@ -394,6 +402,7 @@ class BrokerConfig(BaseModel):
     stream_all_symbols: bool = Field(default=True)
     simulated_latency_ms: int = Field(default=50, ge=0)
     max_quote_staleness_sec: float = Field(default=5.0, gt=0.0)
+    max_entry_drift_ticks: int = Field(default=6, ge=0)
     reconnect_backoff_sec: float = Field(default=2.0, gt=0.0)
 
 

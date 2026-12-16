@@ -128,17 +128,32 @@ def build_runtime_app(
             exit_config=settings.exit,
         )
 
-    aggregator = BarAggregator(
-        ltf_minutes=settings.strategy.ltf_minutes,
-        htf_minutes=settings.regime.htf_minutes,
-        tz_name=settings.risk.timezone,
-    )
-    regime_filter = create_regime_filter(settings.regime, logger=logger)
-    strategy = FVGDojiEngine(
-        strategy_config=settings.strategy,
-        contract_config=settings.contract,
-        logger=logger,
-    )
+    aggregators = {
+        root: BarAggregator(
+            ltf_minutes=settings.strategy.ltf_minutes,
+            htf_minutes=settings.regime.htf_minutes,
+            tz_name=settings.risk.timezone,
+        )
+        for root in settings.contract.symbol
+    }
+    regime_filters = {
+        root: create_regime_filter(settings.regime, logger=logger)
+        for root in settings.contract.symbol
+    }
+    strategies = {
+        root: FVGDojiEngine(
+            strategy_config=settings.strategy,
+            contract_config=settings.contract,
+            logger=logger,
+            symbol=root,
+        )
+        for root in settings.contract.symbol
+    }
+    primary_root = settings.contract.active_root
+    aggregator = aggregators[primary_root]
+    regime_filter = regime_filters[primary_root]
+    strategy = strategies[primary_root]
+
     risk_manager = RiskManager(
         risk_config=settings.risk,
         contract_config=settings.contract,
@@ -174,6 +189,9 @@ def build_runtime_app(
         counterfactual_tracker=cf_tracker,
         clock=clock,
         logger=logger,
+        aggregators=aggregators,
+        regime_filters=regime_filters,
+        strategies=strategies,
     )
 
 

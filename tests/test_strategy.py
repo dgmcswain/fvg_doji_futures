@@ -57,6 +57,7 @@ from protocols import (
     RegimeState,
     RejectionReason,
     Side,
+    TradeSignal,
     TradeTick,
     ceil_tick,
     floor_tick,
@@ -835,6 +836,7 @@ def test_counterfactual_tracking_and_parquet_persistence(tmp_path: Path) -> None
 def test_orchestrator_halts_entry_when_feed_is_stale() -> None:
     clock = SimulatedClock(_et(2026, 12, 14, 10, 0))
     settings = AppSettings(
+        contract=ContractConfig(),
         strategy=StrategyConfig(min_fvg_ticks=2),
         regime=RegimeConfig(mode=RegimeMode.NONE),
         broker=BrokerConfig(max_quote_staleness_sec=5.0, simulated_latency_ms=0),
@@ -928,6 +930,7 @@ def test_backtester_end_to_end_and_ab_regime_sweep(tmp_path: Path) -> None:
     bars.append(_bar(t_fvg + timedelta(minutes=4), str(doji_close), str(doji_close + Decimal("10.00")), str(doji_close), str(doji_close + Decimal("9.50"))))
 
     settings = AppSettings(
+        contract=ContractConfig(),
         strategy=StrategyConfig(min_fvg_ticks=2, sl_buffer_ticks=2, risk_reward=2.0),
         regime=RegimeConfig(mode=RegimeMode.HTF_HA, htf_minutes=5, ha_warmup_bars=4, ema_filter_period=10),
         counterfactual=CounterfactualConfig(enabled=True, output_dir=tmp_path / "data", file_format="csv"),
@@ -949,16 +952,15 @@ def test_backtester_end_to_end_and_ab_regime_sweep(tmp_path: Path) -> None:
 
 def test_default_workspace_config_toml_loads_cleanly() -> None:
     settings = load_settings(toml_path=Path("config.toml"), env_file=None)
-    assert settings.contract.active_symbol == "MES"
-    assert set(settings.contract.symbol.keys()) == {"MES", "ES", "MNQ", "NQ"}
-    assert settings.contract.resolve_contract_symbol(date(2026, 12, 15)) == "/MESH27"
-    assert settings.contract.tick_size_for("MES") == Decimal("0.25")
-    assert settings.contract.tick_size_for("/MESH27") == Decimal("0.25")
-    assert settings.contract.point_value_for("ES") == 50.0
-    assert settings.contract.tick_size_for("MNQ") == Decimal("0.25")
-    assert settings.contract.point_value_for("MNQ") == 2.0
+    assert set(settings.contract.symbol.keys()).issubset({"MES", "ES", "MNQ", "NQ"})
+    assert "NQ" in settings.contract.symbol
+    assert settings.contract.resolve_contract_symbol(date(2026, 12, 15), symbol="NQ") == "/NQH27"
+    assert settings.contract.tick_size_for("NQ") == Decimal("0.25")
     assert settings.contract.point_value_for("NQ") == 20.0
     assert settings.contract.exchange == "CME"
+    assert settings.strategy.min_stop_ticks == 24
+    assert settings.strategy.max_stop_ticks == 45
+    assert settings.regime.mode == RegimeMode.EMA
     assert settings.broker.provider == "schwab"
     assert settings.broker.execution_mode == ExecutionMode.PAPER
     assert settings.broker.live_trading_confirmed is False
@@ -1161,4 +1163,246 @@ def test_dynamic_exits_breakeven_trailing_stop_regime_flip_and_daily_loss_flatte
     orch.handle_event(QuoteTick(timestamp=t0 + timedelta(minutes=3), bid=Decimal("4988.00"), ask=Decimal("4988.25"), symbol="/MESH27"))
     assert len(broker2.open_positions()) == 0
     assert broker2.fills[-1].exit_reason == ExitReason.DAILY_LOSS_KILL
+
+
+def test_risk_manager_24h_trading_and_concurrency_cap() -> None:
+    """allow_24h_trading permits Globex overnight entries, pauses at CME halt, and enforces concurrency."""
+    cfg = RiskConfig(allow_24h_trading=True, max_concurrent_positions=10, risk_per_trade_usd=100.0)
+    contract = ContractConfig()
+    clock = SimulatedClock(_et(2026, 12, 15, 1, 45))
+    rm = RiskManager(cfg, contract, clock)
+
+    # Overnight Globex (01:45 ET) and evening reopen (18:05 ET) are allowed
+    assert rm.is_in_session(_et(2026, 12, 15, 1, 45)) is True
+    assert rm.is_in_session(_et(2026, 12, 15, 18, 5)) is True
+    assert rm.is_in_session(_et(2026, 12, 15, 16, 44)) is True
+
+    # Pre-halt / CME maintenance window [16:45, 18:00) is paused
+    assert rm.is_in_session(_et(2026, 12, 15, 16, 45)) is False
+    assert rm.is_in_session(_et(2026, 12, 15, 17, 30)) is False
+
+    sig = TradeSignal(
+        signal_id="SIG-24H",
+        timestamp=_et(2026, 12, 15, 1, 45),
+        symbol="/MESH27",
+        side=Side.BUY,
+        signal_price=Decimal("7105.00"),
+        stop_loss=Decimal("7103.00"),
+        take_profit=Decimal("7109.00"),
+        stop_distance_ticks=8,
+        fvg_id="FVG-1",
+        fvg_bottom=Decimal("7103.50"),
+        fvg_top=Decimal("7105.50"),
+        fvg_age_bars=3,
+        doji_body_ratio=0.1,
+        regime_snapshot=RegimeSnapshot(state=RegimeState.BULLISH),
+    )
+
+    # 9 open positions allowed (< 10)
+    qty, reason, _ = rm.evaluate_signal(sig, open_positions=9, daily_realized_pnl_usd=0.0, daily_unrealized_pnl_usd=0.0, consecutive_losses=0, now=_et(2026, 12, 15, 1, 45))
+    assert reason is None
+    assert qty > 0
+
+    # 10 open positions blocked (== 10)
+    qty2, reason2, _ = rm.evaluate_signal(sig, open_positions=10, daily_realized_pnl_usd=0.0, daily_unrealized_pnl_usd=0.0, consecutive_losses=0, now=_et(2026, 12, 15, 1, 45))
+    assert qty2 == 0
+    assert reason2 == RejectionReason.MAX_CONCURRENT_POSITIONS
+
+
+def test_multi_symbol_orchestrator_detects_fvgs_and_isolates_broker_across_all_symbols() -> None:
+    """All symbols in [contract.symbol] get independent FVG detection, regime tracking, sizing, and broker isolation."""
+    settings = AppSettings(
+        contract=ContractConfig(),
+        strategy=StrategyConfig(min_fvg_ticks=2, doji_body_ratio=0.15, sl_buffer_ticks=2),
+        regime=RegimeConfig(mode=RegimeMode.NONE),
+        risk=RiskConfig(allow_24h_trading=True, max_concurrent_positions=10, risk_per_trade_usd=100.0),
+        broker=BrokerConfig(simulated_latency_ms=0),
+    )
+    t0 = _et(2026, 12, 15, 10, 0)
+    clock = SimulatedClock(t0)
+    logger = InMemoryEventLogger(clock=clock)
+    broker = PaperBroker(settings.contract, settings.broker, clock, logger=logger, exit_config=settings.exit)
+    rm = RiskManager(settings.risk, settings.contract, clock, logger=logger)
+    cf = CounterfactualTracker(InMemoryCounterfactualStore(), settings.contract, clock)
+
+    aggregators = {r: BarAggregator(1, 5) for r in settings.contract.symbol}
+    regime_filters = {r: NullRegimeFilter() for r in settings.contract.symbol}
+    strategies = {r: FVGDojiEngine(settings.strategy, settings.contract, logger=logger, symbol=r) for r in settings.contract.symbol}
+
+    class _DummyFeed:
+        async def connect(self) -> None: ...
+        async def disconnect(self) -> None: ...
+        async def fetch_warmup_bars(self, count: int) -> list[Bar]:
+            return []
+        async def stream(self):  # type: ignore[no-untyped-def]
+            if False:
+                yield None
+
+    orch = TradingOrchestrator(
+        settings=settings,
+        feed=_DummyFeed(),
+        aggregator=aggregators["MES"],
+        regime_filter=regime_filters["MES"],
+        strategy=strategies["MES"],
+        risk_manager=rm,
+        broker=broker,
+        counterfactual_tracker=cf,
+        clock=clock,
+        logger=logger,
+        aggregators=aggregators,
+        regime_filters=regime_filters,
+        strategies=strategies,
+    )
+
+    # Create Bullish FVG on BOTH /MESH27 (~7100) and /MNQH27 (~26400) simultaneously
+    orch.handle_event(_bar(t0, "7100.00", "7101.00", "7099.50", "7100.75", symbol="/MESH27"))
+    orch.handle_event(_bar(t0, "26400.00", "26402.00", "26399.00", "26401.50", symbol="/MNQH27"))
+
+    orch.handle_event(_bar(t0 + timedelta(minutes=1), "7100.75", "7103.00", "7100.75", "7102.75", symbol="/MESH27"))
+    orch.handle_event(_bar(t0 + timedelta(minutes=1), "26401.50", "26408.00", "26401.50", "26407.50", symbol="/MNQH27"))
+
+    orch.handle_event(_bar(t0 + timedelta(minutes=2), "7102.75", "7104.00", "7102.25", "7103.50", symbol="/MESH27"))
+    orch.handle_event(_bar(t0 + timedelta(minutes=2), "26407.50", "26410.00", "26405.00", "26409.00", symbol="/MNQH27"))
+
+    assert len(orch.active_fvgs_for("MES")) == 1
+    assert len(orch.active_fvgs_for("MNQ")) == 1
+    assert len(orch.active_fvgs_for("ES")) == 0
+    assert len(orch.all_active_fvgs()) == 2
+
+    # Open positions on BOTH /MESH27 and /MNQH27 and verify quotes on MNQ do NOT affect MES
+    broker.on_quote(QuoteTick(timestamp=t0 + timedelta(minutes=2), bid=Decimal("7103.50"), ask=Decimal("7103.75"), symbol="/MESH27"))
+    broker.on_quote(QuoteTick(timestamp=t0 + timedelta(minutes=2), bid=Decimal("26409.00"), ask=Decimal("26409.25"), symbol="/MNQH27"))
+
+    # Verify RiskManager uses per-symbol point_value (MES=$5/pt -> 10 qty for 2pt stop; MNQ=$2/pt -> 25 qty for 2pt stop)
+    mes_sig = TradeSignal(
+        signal_id="S-MES", timestamp=t0, symbol="/MESH27", side=Side.BUY,
+        signal_price=Decimal("7103.50"), stop_loss=Decimal("7101.50"), take_profit=Decimal("7107.50"),
+        stop_distance_ticks=8, fvg_id="F1", fvg_bottom=Decimal("7101.00"), fvg_top=Decimal("7102.25"),
+        fvg_age_bars=1, doji_body_ratio=0.1, regime_snapshot=RegimeSnapshot(state=RegimeState.ANY),
+    )
+    mnq_sig = TradeSignal(
+        signal_id="S-MNQ", timestamp=t0, symbol="/MNQH27", side=Side.BUY,
+        signal_price=Decimal("26409.00"), stop_loss=Decimal("26407.00"), take_profit=Decimal("26413.00"),
+        stop_distance_ticks=8, fvg_id="F1", fvg_bottom=Decimal("26402.00"), fvg_top=Decimal("26405.00"),
+        fvg_age_bars=1, doji_body_ratio=0.1, regime_snapshot=RegimeSnapshot(state=RegimeState.ANY),
+    )
+    assert rm.compute_contract_size(mes_sig) == 10
+    assert rm.compute_contract_size(mnq_sig) == 25
+
+    broker.submit_bracket(BracketOrder("ORD-MES", "S-MES", "/MESH27", Side.BUY, 1, Decimal("7103.50"), Decimal("7101.50"), Decimal("7107.50"), t0 + timedelta(minutes=2)))
+    broker.submit_bracket(BracketOrder("ORD-MNQ", "S-MNQ", "/MNQH27", Side.BUY, 1, Decimal("26409.00"), Decimal("26407.00"), Decimal("26413.00"), t0 + timedelta(minutes=2)))
+    broker.on_quote(QuoteTick(timestamp=t0 + timedelta(minutes=2), bid=Decimal("7103.50"), ask=Decimal("7103.75"), symbol="/MESH27"))
+    broker.on_quote(QuoteTick(timestamp=t0 + timedelta(minutes=2), bid=Decimal("26409.00"), ask=Decimal("26409.25"), symbol="/MNQH27"))
+    assert len(broker.open_positions()) == 2
+
+    # High quote on MNQ must NOT trigger TP on MES (7107.50)
+    broker.on_quote(QuoteTick(timestamp=t0 + timedelta(minutes=3), bid=Decimal("26410.00"), ask=Decimal("26410.25"), symbol="/MNQH27"))
+    assert len(broker.open_positions()) == 2
+
+    # Closing MNQ positions only must leave MES position open
+    broker.close_positions_for_symbol("MNQ", t0 + timedelta(minutes=4), ExitReason.REGIME_FLIP)
+    remaining = broker.open_positions()
+    assert len(remaining) == 1
+    assert remaining[0].symbol == "/MESH27"
+
+
+def test_live_entry_drift_guard_and_live_risk_cap() -> None:
+    """Reject stale-bar chases > max_entry_drift_ticks, cap live qty risk, and cancel latency-gapped orders."""
+    t0 = _et(2026, 12, 15, 10, 0)
+    clock = SimulatedClock(t0)
+    settings = AppSettings(
+        contract=ContractConfig(active_symbol="NQ", slippage_ticks=1),
+        strategy=StrategyConfig(min_fvg_ticks=2, doji_body_ratio=0.15, sl_buffer_ticks=2, min_stop_ticks=4, max_stop_ticks=45),
+        regime=RegimeConfig(mode=RegimeMode.NONE),
+        risk=RiskConfig(allow_24h_trading=True, max_concurrent_positions=10, risk_per_trade_usd=1000.0),
+        broker=BrokerConfig(simulated_latency_ms=50, max_entry_drift_ticks=6, max_quote_staleness_sec=60.0),
+    )
+    logger = InMemoryEventLogger(clock=clock)
+    store = InMemoryCounterfactualStore()
+    broker = PaperBroker(settings.contract, settings.broker, clock, logger=logger, exit_config=settings.exit)
+    tracker = CounterfactualTracker(store, settings.contract, clock, logger=logger)
+    rm = RiskManager(settings.risk, settings.contract, clock, logger=logger)
+
+    class _DummyFeed:
+        async def connect(self) -> None: ...
+        async def disconnect(self) -> None: ...
+        async def fetch_warmup_bars(self, count: int) -> list[Bar]:
+            return []
+        async def stream(self):  # type: ignore[no-untyped-def]
+            if False:
+                yield None
+
+    orch = TradingOrchestrator(
+        settings=settings,
+        feed=_DummyFeed(),
+        aggregator=BarAggregator(1, 5),
+        regime_filter=NullRegimeFilter(),
+        strategy=FVGDojiEngine(settings.strategy, settings.contract, logger=logger, symbol="NQ"),
+        risk_manager=rm,
+        broker=broker,
+        counterfactual_tracker=tracker,
+        clock=clock,
+        logger=logger,
+    )
+
+    # 1. Build Bullish FVG [26500.00, 26502.00] on /NQH27
+    orch.handle_event(_bar(t0, "26498.00", "26500.00", "26497.00", "26499.50", symbol="/NQH27"))
+    orch.handle_event(_bar(t0 + timedelta(minutes=1), "26499.50", "26504.00", "26499.50", "26503.50", symbol="/NQH27"))
+    orch.handle_event(_bar(t0 + timedelta(minutes=2), "26503.50", "26506.00", "26502.00", "26505.00", symbol="/NQH27"))
+
+    # Live quote has already jumped +12 pts (+48 ticks > max 6t) before delayed Doji bar arrives
+    clock.set(t0 + timedelta(minutes=3))
+    orch.handle_event(QuoteTick(timestamp=t0 + timedelta(minutes=3), bid=Decimal("26514.00"), ask=Decimal("26514.25"), symbol="/NQH27"))
+    # Doji closes at 26502.25 mitigating FVG [26500, 26502], SL = 26499.50
+    orch.handle_event(_bar(t0 + timedelta(minutes=3), "26502.25", "26504.00", "26501.00", "26502.25", symbol="/NQH27"))
+    assert len(broker.open_positions()) == 0
+    assert any(e["reason"] == RejectionReason.ENTRY_DRIFT_EXCEEDED.value for e in logger.by_type("signal_rejected"))
+
+    # 2. Build a second Bullish FVG and test small adverse drift (4t <= 6t) trims qty so live risk <= $1000
+    t2 = t0 + timedelta(minutes=10)
+    clock.set(t2)
+    orch.handle_event(_bar(t2, "26510.00", "26512.00", "26509.00", "26511.50", symbol="/NQH27"))
+    orch.handle_event(_bar(t2 + timedelta(minutes=1), "26511.50", "26516.00", "26511.50", "26515.50", symbol="/NQH27"))
+    orch.handle_event(_bar(t2 + timedelta(minutes=2), "26515.50", "26518.00", "26514.00", "26517.00", symbol="/NQH27"))
+    # Live ask is 26515.50 (+4t above Doji close 26514.50). SL = 26511.50 -> signal risk = 3.0pt ($60/ct -> 16ct),
+    # but effective live fill = 26515.50 + 0.25 slip = 26515.75 -> live risk = 4.25pt ($85/ct -> 11ct <= $1000!)
+    clock.set(t2 + timedelta(minutes=3))
+    orch.handle_event(QuoteTick(timestamp=t2 + timedelta(minutes=3), bid=Decimal("26515.25"), ask=Decimal("26515.50"), symbol="/NQH27"))
+    orch.handle_event(_bar(t2 + timedelta(minutes=3), "26514.50", "26516.00", "26513.00", "26514.50", symbol="/NQH27"))
+    # Quote arrives after 50ms latency -> fills with capped qty=11 (live stop risk 11 * $85 = $935 <= $1000)
+    orch.handle_event(QuoteTick(timestamp=t2 + timedelta(minutes=3, milliseconds=60), bid=Decimal("26515.25"), ask=Decimal("26515.50"), symbol="/NQH27"))
+    assert len(broker.open_positions()) == 1
+    pos = broker.open_positions()[0]
+    assert pos.quantity == 11
+    live_risk_usd = float(pos.entry_price - pos.stop_loss) * 20.0 * pos.quantity
+    assert live_risk_usd <= 1000.0
+
+    # 3. Execution-time guard: pending order whose quote gaps > 6t during 50ms latency is cancelled
+    broker.flatten_all(t2 + timedelta(minutes=4), ExitReason.MANUAL)
+    broker.submit_bracket(
+        BracketOrder(
+            order_id="ORD-GAP",
+            signal_id="SIG-GAP",
+            symbol="/NQH27",
+            side=Side.BUY,
+            quantity=5,
+            entry_price=Decimal("26520.00"),
+            stop_loss=Decimal("26510.00"),
+            take_profit=Decimal("26540.00"),
+            submitted_at=t2 + timedelta(minutes=5),
+        )
+    )
+    broker.on_quote(
+        QuoteTick(
+            timestamp=t2 + timedelta(minutes=5, milliseconds=100),
+            bid=Decimal("26524.75"),
+            ask=Decimal("26525.00"),  # +20t drift > 6t
+            symbol="/NQH27",
+        )
+    )
+    assert len(broker.open_positions()) == 0
+    assert len(logger.by_type("order_rejected_drift")) == 1
+
+
+
 
