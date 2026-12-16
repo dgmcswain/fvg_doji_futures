@@ -49,11 +49,11 @@ risk_per_trade_usd = 2000.0
 max_daily_loss_usd = 20000.0
 max_consecutive_losses = 5
 max_concurrent_positions = 10
-allow_24h_trading = true        # Trade 24h Globex + RTH (pauses only during 16:45-18:00 ET CME halt)
+allow_24h_trading = false        # Trade 24h Globex + RTH (pauses only during 16:45-18:00 ET CME halt)
 timezone = "America/New_York"
-session_start_et = "09:30"      # RTH entry window start (ET)
-session_end_et = "15:45"        # RTH new-entry cutoff (ET)
-auto_flatten_et = "16:45"       # Hard flatten before 17:00 ET CME maintenance halt
+session_start_et = "10:00"      # RTH entry window start (ET)
+session_end_et = "15:00"        # RTH new-entry cutoff (ET)
+auto_flatten_et = "15:55"       # Hard flatten before 17:00 ET CME maintenance halt
 
 [exit]
 breakeven_enabled = true        # Ratchet SL to entry + offset once trade reaches trigger R

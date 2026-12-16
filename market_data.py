@@ -32,6 +32,21 @@ LEVELONE_FUTURES_FIELDS = "0,1,2,3,4,5,8,9,10,11,24,34"
 CHART_FUTURES_FIELDS = "0,1,2,3,4,5,6"
 
 
+def _is_cme_market_closed(ts: datetime, tz_name: str = "America/New_York") -> bool:
+    """Return True during CME equity index maintenance (17:00-18:00 ET) or weekend closure."""
+    aware = ts if ts.tzinfo is not None else ts.replace(tzinfo=timezone.utc)
+    local = aware.astimezone(ZoneInfo(tz_name))
+    wd = local.weekday()  # Mon=0 .. Sun=6
+    hm = (local.hour, local.minute)
+    if wd == 5:  # Saturday all day
+        return True
+    if wd == 4 and hm >= (17, 0):  # Friday >= 17:00 ET
+        return True
+    if wd == 6 and hm < (18, 0):  # Sunday < 18:00 ET
+        return True
+    return (17, 0) <= hm < (18, 0)  # Daily CME halt 17:00-18:00 ET
+
+
 def _epoch_ms_to_utc(raw: Any, fallback: datetime) -> datetime:
     """Convert Schwab epoch milliseconds (or seconds) to timezone-aware UTC datetime."""
     if raw is None:
@@ -150,6 +165,7 @@ class SchwabMarketDataFeed:
         self._queue: asyncio.Queue[MarketEvent] = asyncio.Queue()
         self._loop: asyncio.AbstractEventLoop | None = None
 
+        self._injected_stream: Any | None = schwab_stream
         self._stream: Any | None = schwab_stream
         self._connected: bool = False
         self._stop_requested: bool = False
@@ -351,15 +367,16 @@ class SchwabMarketDataFeed:
         for ev in self.parse_message(message):
             self._enqueue(ev)
 
-    async def connect(self) -> None:
-        """Start Schwab Streamer WebSocket and subscribe to LEVELONE_FUTURES + CHART_FUTURES."""
-        if self._connected:
-            return
+    async def _start_and_subscribe(self, force_new_stream: bool = False) -> None:
+        """Start (or restart) schwabdev.Stream, wait for LOGIN handshake, and send SUBS."""
+        self._resolved_symbol = self._contract.resolve_contract_symbol(self._clock.now())
+        self._subscribed_symbols = self._build_subscription_list()
 
-        self._loop = asyncio.get_running_loop()
-        self._stop_requested = False
+        if force_new_stream and self._injected_stream is None:
+            stream = None
+        else:
+            stream = self._stream or getattr(self._client, "stream", None)
 
-        stream = self._stream or getattr(self._client, "stream", None)
         if stream is None:
             import schwabdev
 
@@ -388,6 +405,15 @@ class SchwabMarketDataFeed:
                 command="SUBS",
             )
         )
+
+    async def connect(self) -> None:
+        """Start Schwab Streamer WebSocket and subscribe to LEVELONE_FUTURES + CHART_FUTURES."""
+        if self._connected:
+            return
+
+        self._loop = asyncio.get_running_loop()
+        self._stop_requested = False
+        await self._start_and_subscribe(force_new_stream=False)
         self._connected = True
         if self._logger is not None:
             self._logger.log(
@@ -401,6 +427,54 @@ class SchwabMarketDataFeed:
                 timestamp=self._clock.now(),
             )
 
+    async def _reconnect(self, attempt: int) -> bool:
+        """Tear down stale/dead Schwab WebSocket, refresh session, and re-subscribe."""
+        old_stream = self._stream
+        self._stream = self._injected_stream
+        if old_stream is not None and hasattr(old_stream, "stop"):
+            try:
+                if self._injected_stream is None:
+                    await asyncio.to_thread(old_stream.stop)
+                else:
+                    old_stream.stop()
+            except Exception:
+                pass
+
+        try:
+            # Refresh OAuth access token if schwabdev exposes tokens.update_tokens()
+            tokens = getattr(self._client, "tokens", None)
+            if tokens is not None and hasattr(tokens, "update_tokens"):
+                try:
+                    await asyncio.to_thread(tokens.update_tokens)
+                except Exception:
+                    pass
+
+            await self._start_and_subscribe(force_new_stream=True)
+            self._connected = True
+            if self._logger is not None:
+                self._logger.log(
+                    "feed_reconnected",
+                    {
+                        "provider": "schwab",
+                        "attempt": attempt,
+                        "subscribed_symbols": self._subscribed_symbols,
+                    },
+                    timestamp=self._clock.now(),
+                )
+            return True
+        except Exception as exc:
+            if self._logger is not None:
+                self._logger.log(
+                    "feed_reconnect_error",
+                    {
+                        "provider": "schwab",
+                        "attempt": attempt,
+                        "error": str(exc),
+                    },
+                    timestamp=self._clock.now(),
+                )
+            return False
+
     async def disconnect(self) -> None:
         """Stop Schwab WebSocket stream cleanly."""
         self._stop_requested = True
@@ -408,7 +482,10 @@ class SchwabMarketDataFeed:
             return
         try:
             if self._stream is not None and hasattr(self._stream, "stop"):
-                self._stream.stop()
+                if self._injected_stream is None:
+                    await asyncio.to_thread(self._stream.stop)
+                else:
+                    self._stream.stop()
         finally:
             self._connected = False
             self._stream = None
@@ -473,9 +550,12 @@ class SchwabMarketDataFeed:
         return results
 
     async def stream(self) -> AsyncIterator[MarketEvent]:
-        """Yield real-time QuoteTick, TradeTick, and closed Bar events from Schwab WebSocket."""
+        """Yield real-time QuoteTick, TradeTick, and closed Bar events with auto-reconnect."""
         if not self._connected:
             raise RuntimeError("SchwabMarketDataFeed must be connected before streaming")
+
+        consecutive_timeouts = 0
+        reconnect_attempt = 0
 
         while not self._stop_requested:
             try:
@@ -483,17 +563,48 @@ class SchwabMarketDataFeed:
                     self._queue.get(),
                     timeout=self._broker_cfg.max_quote_staleness_sec,
                 )
+                consecutive_timeouts = 0
+                reconnect_attempt = 0
                 yield event
             except TimeoutError:
-                if self._logger is not None:
+                if self._stop_requested:
+                    break
+                consecutive_timeouts += 1
+                now = self._clock.now()
+                market_closed = _is_cme_market_closed(now, self._tz_name)
+
+                # Throttle stale warnings: log once per stall episode instead of spamming every 5s
+                if consecutive_timeouts == 1 and self._logger is not None:
                     self._logger.log(
                         "feed_stale_warning",
                         {
                             "symbol": self._resolved_symbol,
+                            "subscribed_symbols": self._subscribed_symbols,
                             "max_staleness_sec": self._broker_cfg.max_quote_staleness_sec,
+                            "market_closed": market_closed,
                         },
-                        timestamp=self._clock.now(),
+                        timestamp=now,
                     )
+
+                if market_closed:
+                    continue
+
+                stream_dead = self._stream is None or (
+                    hasattr(self._stream, "active") and not getattr(self._stream, "active")
+                )
+                if stream_dead or consecutive_timeouts >= 3:
+                    reconnect_attempt += 1
+                    backoff = min(
+                        60.0,
+                        self._broker_cfg.reconnect_backoff_sec * (2 ** min(reconnect_attempt - 1, 5)),
+                    )
+                    if reconnect_attempt > 1:
+                        await asyncio.sleep(backoff)
+                    if self._stop_requested:
+                        break
+                    ok = await self._reconnect(attempt=reconnect_attempt)
+                    if ok:
+                        consecutive_timeouts = 0
 
 
 class HistoricalFileDataFeed:

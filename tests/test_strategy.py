@@ -1404,5 +1404,83 @@ def test_live_entry_drift_guard_and_live_risk_cap() -> None:
     assert len(logger.by_type("order_rejected_drift")) == 1
 
 
+@pytest.mark.asyncio
+async def test_schwab_feed_auto_reconnects_on_stale_stream_and_throttles_warnings() -> None:
+    """When Schwab WS stalls or disconnects, feed logs stale once and auto-reconnects + re-subscribes."""
+    t0 = _et(2026, 12, 15, 21, 5)  # Active Globex evening (not CME halt)
+    clock = SimulatedClock(t0)
+    logger = InMemoryEventLogger(clock=clock)
+
+    class _FakeStream:
+        def __init__(self) -> None:
+            self.active = True
+            self.starts = 0
+            self.stops = 0
+            self.sent: list[dict[str, object]] = []
+            self._receiver = None
+
+        def start(self, receiver=None) -> None:  # type: ignore[no-untyped-def]
+            self.starts += 1
+            self.active = True
+            self._receiver = receiver
+            # On the 2nd start (reconnect), emit a live quote to confirm recovery
+            if self.starts == 2 and receiver is not None:
+                msg = json.dumps(
+                    {
+                        "data": [
+                            {
+                                "service": "LEVELONE_FUTURES",
+                                "timestamp": int(t0.timestamp() * 1000),
+                                "content": [{"key": "/NQH27", "1": 25900.0, "2": 25900.5}],
+                            }
+                        ]
+                    }
+                )
+                receiver(msg)
+
+        def stop(self) -> None:
+            self.stops += 1
+            self.active = False
+
+        def level_one_futures(self, syms, fields, command="SUBS"):  # type: ignore[no-untyped-def]
+            return {"service": "LEVELONE_FUTURES", "syms": list(syms), "command": command}
+
+        def chart_futures(self, syms, fields, command="SUBS"):  # type: ignore[no-untyped-def]
+            return {"service": "CHART_FUTURES", "syms": list(syms), "command": command}
+
+        def send(self, req) -> None:  # type: ignore[no-untyped-def]
+            self.sent.append(req)
+
+    fake_stream = _FakeStream()
+    feed = SchwabMarketDataFeed(
+        schwab_client=object(),
+        contract_config=ContractConfig(active_symbol="NQ"),
+        strategy_config=StrategyConfig(),
+        broker_config=BrokerConfig(max_quote_staleness_sec=0.05, reconnect_backoff_sec=0.01),
+        clock=clock,
+        logger=logger,
+        schwab_stream=fake_stream,
+    )
+    await feed.connect()
+    assert fake_stream.starts == 1
+
+    # Simulate silent WebSocket drop (stream.active -> False)
+    fake_stream.active = False
+
+    got_events = []
+    async for ev in feed.stream():
+        got_events.append(ev)
+        await feed.disconnect()
+        break
+
+    assert len(got_events) == 1
+    assert isinstance(got_events[0], QuoteTick)
+    assert got_events[0].symbol == "/NQH27"
+    assert fake_stream.starts == 2
+    assert len(logger.by_type("feed_reconnected")) == 1
+    assert len(logger.by_type("feed_stale_warning")) == 1
+
+
+
 
 
