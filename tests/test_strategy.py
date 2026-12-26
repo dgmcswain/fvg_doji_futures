@@ -57,6 +57,7 @@ from protocols import (
     RegimeState,
     RejectionReason,
     Side,
+    StrategyEvaluation,
     TradeSignal,
     TradeTick,
     ceil_tick,
@@ -933,6 +934,7 @@ def test_backtester_end_to_end_and_ab_regime_sweep(tmp_path: Path) -> None:
         contract=ContractConfig(),
         strategy=StrategyConfig(min_fvg_ticks=2, sl_buffer_ticks=2, risk_reward=2.0),
         regime=RegimeConfig(mode=RegimeMode.HTF_HA, htf_minutes=5, ha_warmup_bars=4, ema_filter_period=10),
+        risk=RiskConfig(),
         counterfactual=CounterfactualConfig(enabled=True, output_dir=tmp_path / "data", file_format="csv"),
     )
     bt = build_backtester(settings)
@@ -960,6 +962,19 @@ def test_default_workspace_config_toml_loads_cleanly() -> None:
     assert settings.contract.exchange == "CME"
     assert settings.strategy.min_stop_ticks == 24
     assert settings.strategy.max_stop_ticks == 45
+    assert settings.strategy.max_fvg_age_bars == 8
+    assert settings.strategy.sl_buffer_ticks == 4
+    assert settings.strategy.risk_reward == 1.5
+    assert settings.strategy.require_directional_doji is True
+    assert settings.contract.stop_bounds_for("NQ", 24, 45) == (24, 80)
+    assert settings.contract.stop_bounds_for("ES", 24, 45) == (8, 32)
+    assert settings.contract.fvg_bounds_for("NQ", 4, 40) == (6, 40)
+    assert settings.contract.fvg_bounds_for("ES", 4, 40) == (4, 20)
+    assert settings.risk.allow_24h_trading is False
+    assert settings.exit.breakeven_trigger_r == 1.0
+    assert settings.exit.breakeven_offset_ticks == 3
+    assert settings.exit.trailing_activation_r == 1.25
+    assert settings.exit.trailing_distance_ticks == 12
     assert settings.regime.mode == RegimeMode.EMA
     assert settings.broker.provider == "schwab"
     assert settings.broker.execution_mode == ExecutionMode.PAPER
@@ -1479,6 +1494,249 @@ async def test_schwab_feed_auto_reconnects_on_stale_stream_and_throttles_warning
     assert fake_stream.starts == 2
     assert len(logger.by_type("feed_reconnected")) == 1
     assert len(logger.by_type("feed_stale_warning")) == 1
+
+
+def test_chart_futures_emits_closed_bar_immediately_without_60s_lag_and_deduplicates() -> None:
+    """When Schwab delivers a completed 1m CHART_FUTURES candle (section_ts >= bar_close_ts),
+    SchwabMarketDataFeed must emit it immediately rather than waiting 60s for the next candle.
+    """
+    t0 = _et(2026, 12, 16, 10, 31, 0)
+    clock = SimulatedClock(t0)
+    feed = SchwabMarketDataFeed(
+        schwab_client=object(),
+        contract_config=ContractConfig(active_symbol="NQ"),
+        strategy_config=StrategyConfig(ltf_minutes=1),
+        broker_config=BrokerConfig(),
+        clock=clock,
+    )
+
+    m1_open_ms = int(_et(2026, 12, 16, 10, 31, 0).timestamp() * 1000)
+    # Schwab delivers the completed 10:31-10:32 bar at 10:32:03 (section_ts >= bar_close_ts)
+    m1_delivered_ms = int(_et(2026, 12, 16, 10, 32, 3).timestamp() * 1000)
+    frame = {
+        "data": [
+            {
+                "service": "CHART_FUTURES",
+                "timestamp": m1_delivered_ms,
+                "content": [
+                    {
+                        "key": "/NQH27",
+                        "1": m1_open_ms,
+                        "2": 28000.0,
+                        "3": 28005.0,
+                        "4": 27998.0,
+                        "5": 28002.5,
+                        "6": 420,
+                    }
+                ],
+            }
+        ]
+    }
+    emitted = feed.parse_message(frame)
+    assert len(emitted) == 1
+    assert isinstance(emitted[0], Bar)
+    assert emitted[0].timestamp == _et(2026, 12, 16, 10, 32, 0)
+    assert emitted[0].close == Decimal("28002.5")
+
+    # Duplicate delivery for the same minute must be ignored
+    assert feed.parse_message(frame) == []
+
+
+def test_chart_futures_rolls_up_1m_candles_to_configured_ltf_minutes() -> None:
+    """When strategy.ltf_minutes=5, 1m CHART_FUTURES candles must aggregate into clock-aligned 5m bars."""
+    clock = SimulatedClock(_et(2026, 12, 22, 10, 0, 0))
+    feed = SchwabMarketDataFeed(
+        schwab_client=object(),
+        contract_config=ContractConfig(active_symbol="NQ"),
+        strategy_config=StrategyConfig(ltf_minutes=5),
+        broker_config=BrokerConfig(),
+        clock=clock,
+    )
+
+    def _chart_frame(minute: int, o: float, h: float, low_px: float, c: float, vol: int) -> dict[str, object]:
+        open_dt = _et(2026, 12, 22, 10, minute, 0)
+        delivered_dt = open_dt + timedelta(minutes=1, seconds=3)
+        return {
+            "data": [
+                {
+                    "service": "CHART_FUTURES",
+                    "timestamp": int(delivered_dt.timestamp() * 1000),
+                    "content": [
+                        {
+                            "key": "/NQH27",
+                            "1": int(open_dt.timestamp() * 1000),
+                            "2": o,
+                            "3": h,
+                            "4": low_px,
+                            "5": c,
+                            "6": vol,
+                        }
+                    ],
+                }
+            ]
+        }
+
+    # Minutes 0..3 accumulate silently without premature emission
+    assert feed.parse_message(_chart_frame(0, 28000.0, 28004.0, 27999.0, 28002.0, 100)) == []
+    assert feed.parse_message(_chart_frame(1, 28002.0, 28010.0, 28001.0, 28008.0, 120)) == []
+    assert feed.parse_message(_chart_frame(2, 28008.0, 28009.0, 27995.0, 27997.0, 150)) == []
+    assert feed.parse_message(_chart_frame(3, 27997.0, 28003.0, 27996.0, 28001.0, 110)) == []
+
+    # Minute 4 (10:04-10:05) completes the 5m bar immediately on close
+    events = feed.parse_message(_chart_frame(4, 28001.0, 28006.0, 28000.0, 28005.5, 140))
+    assert len(events) == 1
+    bar_5m = events[0]
+    assert isinstance(bar_5m, Bar)
+    assert bar_5m.timestamp == _et(2026, 12, 22, 10, 5, 0)
+    assert bar_5m.open == Decimal("28000.0")
+    assert bar_5m.high == Decimal("28010.0")
+    assert bar_5m.low == Decimal("27995.0")
+    assert bar_5m.close == Decimal("28005.5")
+    assert bar_5m.volume == 620
+
+
+def test_per_symbol_stop_distance_bounds_override_strategy_defaults() -> None:
+    """ES with min_stop_ticks=8 accepts a 12-tick stop while NQ with min_stop_ticks=24 rejects it."""
+    contract = ContractConfig(
+        symbol={
+            "NQ": {"tick_size": Decimal("0.25"), "point_value": 20.0, "exchange": "CME", "min_stop_ticks": 24, "max_stop_ticks": 80},
+            "ES": {"tick_size": Decimal("0.25"), "point_value": 50.0, "exchange": "CME", "min_stop_ticks": 8, "max_stop_ticks": 32},
+        },
+        active_symbol="NQ",
+    )
+    strat_cfg = StrategyConfig(
+        ltf_minutes=5,
+        min_fvg_ticks=2,
+        sl_buffer_ticks=2,
+        risk_reward=2.0,
+        min_stop_ticks=24,
+        max_stop_ticks=45,
+    )
+    bull = RegimeSnapshot(state=RegimeState.BULLISH)
+    t0 = _et(2026, 12, 22, 10, 0)
+
+    def _run_for(sym: str) -> StrategyEvaluation:
+        engine = FVGDojiEngine(strat_cfg, contract, symbol=sym)
+        # Bullish FVG: b0.high=7000.00, b2.low=7001.50 (6t gap)
+        b0 = _bar(t0, "6999.00", "7000.00", "6998.50", "6999.75", symbol=sym)
+        b1 = _bar(t0 + timedelta(minutes=5), "6999.75", "7002.50", "6999.75", "7002.25", symbol=sym)
+        b2 = _bar(t0 + timedelta(minutes=10), "7002.25", "7003.50", "7001.50", "7003.00", symbol=sym)
+        # Doji mitigating [7000.00, 7001.50]: low=7000.50, close=7002.50 -> sl=7000.00-0.50=6999.50 -> 12t stop
+        b3 = _bar(t0 + timedelta(minutes=15), "7002.50", "7003.00", "7000.50", "7002.50", symbol=sym)
+        engine.on_bar(b0, bull)
+        engine.on_bar(b1, bull)
+        engine.on_bar(b2, bull)
+        return engine.on_bar(b3, bull)
+
+    es_eval = _run_for("ES")
+    nq_eval = _run_for("NQ")
+
+    assert es_eval.signal is not None
+    assert es_eval.signal.stop_distance_ticks == 12
+    assert nq_eval.signal is None
+    assert len(nq_eval.rejected) == 1
+    assert nq_eval.rejected[0].reason == RejectionReason.STOP_DISTANCE_BOUNDS
+    assert "outside [24, 80]" in nq_eval.rejected[0].details
+
+    # Invalid symbol bounds must fail validation
+    with pytest.raises(ValueError, match="min_stop_ticks"):
+        ContractConfig(
+            symbol={"ES": {"tick_size": Decimal("0.25"), "min_stop_ticks": 40, "max_stop_ticks": 10}},
+            active_symbol="ES",
+        )
+
+
+def test_directional_doji_filter_rejects_wrong_close_half_without_consuming_fvg() -> None:
+    """With require_directional_doji=True, a BUY Doji closing in its bottom half is rejected
+    with DOJI_DIRECTION_MISMATCH and leaves the FVG active for a subsequent upper-half Doji.
+    """
+    contract = ContractConfig(
+        symbol={"ES": {"tick_size": Decimal("0.25"), "point_value": 50.0, "exchange": "CME"}},
+        active_symbol="ES",
+    )
+    cfg = StrategyConfig(
+        ltf_minutes=5,
+        min_fvg_ticks=4,
+        max_fvg_ticks=20,
+        max_fvg_age_bars=8,
+        doji_body_ratio=0.15,
+        require_directional_doji=True,
+        sl_buffer_ticks=4,
+        risk_reward=1.5,
+        min_stop_ticks=4,
+        max_stop_ticks=40,
+    )
+    engine = FVGDojiEngine(cfg, contract, symbol="ES")
+    bull = RegimeSnapshot(state=RegimeState.BULLISH)
+    t0 = _et(2026, 12, 22, 10, 0)
+
+    # Bullish FVG: b0.high=7000.00, b2.low=7001.50 (6t gap in [4, 20])
+    engine.on_bar(_bar(t0, "6999.00", "7000.00", "6998.50", "6999.75", symbol="ES"), bull)
+    engine.on_bar(_bar(t0 + timedelta(minutes=5), "6999.75", "7002.50", "6999.75", "7002.25", symbol="ES"), bull)
+    engine.on_bar(_bar(t0 + timedelta(minutes=10), "7002.25", "7003.50", "7001.50", "7003.00", symbol="ES"), bull)
+    assert len(engine.active_fvgs()) == 1
+
+    # Doji closing near its low (close_pos = 0.25 / 2.50 = 0.10 < 0.50) -> rejected, FVG kept
+    bad_doji = _bar(t0 + timedelta(minutes=15), "7000.75", "7003.00", "7000.50", "7000.75", symbol="ES")
+    ev_bad = engine.on_bar(bad_doji, bull)
+    assert ev_bad.signal is None
+    assert len(ev_bad.rejected) == 1
+    assert ev_bad.rejected[0].reason == RejectionReason.DOJI_DIRECTION_MISMATCH
+    assert len(engine.active_fvgs()) == 1
+
+    # Doji closing in its upper half (close_pos = 2.00 / 2.50 = 0.80 >= 0.50) -> triggers BUY
+    good_doji = _bar(t0 + timedelta(minutes=20), "7002.50", "7003.00", "7000.50", "7002.50", symbol="ES")
+    ev_good = engine.on_bar(good_doji, bull)
+    assert ev_good.signal is not None
+    assert ev_good.signal.side == Side.BUY
+    assert ev_good.signal.stop_loss == Decimal("6999.00")  # min(7000.50, 7000.00) - 4*0.25
+    assert ev_good.signal.stop_distance_ticks == 14
+    assert ev_good.signal.take_profit == Decimal("7007.75")  # 7002.50 + 3.50 * 1.5 = 7007.75
+
+
+def test_per_symbol_fvg_size_bounds_filter_noise_and_spike_gaps() -> None:
+    """Per-symbol min_fvg_ticks/max_fvg_ticks reject tiny noise gaps and oversized spike gaps."""
+    contract = ContractConfig(
+        symbol={
+            "NQ": {"tick_size": Decimal("0.25"), "point_value": 20.0, "exchange": "CME", "min_fvg_ticks": 6, "max_fvg_ticks": 40},
+            "ES": {"tick_size": Decimal("0.25"), "point_value": 50.0, "exchange": "CME", "min_fvg_ticks": 4, "max_fvg_ticks": 20},
+        },
+        active_symbol="NQ",
+    )
+    cfg = StrategyConfig(ltf_minutes=5, min_fvg_ticks=2, max_fvg_ticks=0)
+    bull = RegimeSnapshot(state=RegimeState.BULLISH)
+    t0 = _et(2026, 12, 22, 10, 0)
+
+    # 24-tick gap: accepted on NQ (in [6, 40]), rejected as spike on ES (> 20)
+    nq_engine = FVGDojiEngine(cfg, contract, symbol="NQ")
+    es_engine = FVGDojiEngine(cfg, contract, symbol="ES")
+    for eng, sym in ((nq_engine, "NQ"), (es_engine, "ES")):
+        eng.on_bar(_bar(t0, "7000.00", "7001.00", "6999.50", "7000.50", symbol=sym), bull)
+        eng.on_bar(_bar(t0 + timedelta(minutes=5), "7000.50", "7008.00", "7000.50", "7007.50", symbol=sym), bull)
+        eng.on_bar(_bar(t0 + timedelta(minutes=10), "7007.50", "7009.00", "7007.00", "7008.50", symbol=sym), bull)
+
+    assert len(nq_engine.active_fvgs()) == 1
+    assert len(es_engine.active_fvgs()) == 0
+
+    # 4-tick gap: accepted on ES (>= 4), rejected as noise on NQ (< 6)
+    nq_engine2 = FVGDojiEngine(cfg, contract, symbol="NQ")
+    es_engine2 = FVGDojiEngine(cfg, contract, symbol="ES")
+    for eng, sym in ((nq_engine2, "NQ"), (es_engine2, "ES")):
+        eng.on_bar(_bar(t0, "7000.00", "7001.00", "6999.50", "7000.50", symbol=sym), bull)
+        eng.on_bar(_bar(t0 + timedelta(minutes=5), "7000.50", "7003.00", "7000.50", "7002.50", symbol=sym), bull)
+        eng.on_bar(_bar(t0 + timedelta(minutes=10), "7002.50", "7003.50", "7002.00", "7003.00", symbol=sym), bull)
+
+    assert len(nq_engine2.active_fvgs()) == 0
+    assert len(es_engine2.active_fvgs()) == 1
+
+    # Invalid FVG bounds fail validation
+    with pytest.raises(ValueError, match="min_fvg_ticks"):
+        ContractConfig(
+            symbol={"ES": {"tick_size": Decimal("0.25"), "min_fvg_ticks": 25, "max_fvg_ticks": 10}},
+            active_symbol="ES",
+        )
+
+
 
 
 

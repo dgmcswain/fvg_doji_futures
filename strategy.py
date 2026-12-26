@@ -49,6 +49,16 @@ class FVGDojiEngine:
         self._symbol = symbol or contract_config.active_root
 
         self._tick_size: Decimal = contract_config.tick_size_for(self._symbol)
+        self._min_stop_ticks, self._max_stop_ticks = contract_config.stop_bounds_for(
+            self._symbol,
+            default_min=strategy_config.min_stop_ticks,
+            default_max=strategy_config.max_stop_ticks,
+        )
+        self._min_fvg_ticks, self._max_fvg_ticks = contract_config.fvg_bounds_for(
+            self._symbol,
+            default_min=strategy_config.min_fvg_ticks,
+            default_max=strategy_config.max_fvg_ticks,
+        )
         self._expected_delta = timedelta(minutes=strategy_config.ltf_minutes)
 
         self._bar_idx: int = 0
@@ -86,6 +96,16 @@ class FVGDojiEngine:
         body_ratio_dec = bar.body_size / bar_range
         max_ratio_dec = Decimal(str(self._cfg.doji_body_ratio))
         return body_ratio_dec <= max_ratio_dec, float(body_ratio_dec)
+
+    @staticmethod
+    def _doji_confirms_direction(bar: Bar, side: Side) -> bool:
+        """Return True if the Doji closes in the upper half for BUY or lower half for SELL."""
+        bar_range = bar.range_size
+        if bar_range <= Decimal("0"):
+            return False
+        if side == Side.BUY:
+            return Decimal("2") * (bar.close - bar.low) >= bar_range
+        return Decimal("2") * (bar.high - bar.close) >= bar_range
 
     def _build_signal(
         self,
@@ -265,12 +285,39 @@ class FVGDojiEngine:
                         bar.timestamp,
                     )
                 elif (
-                    candidate_sig.stop_distance_ticks < self._cfg.min_stop_ticks
-                    or candidate_sig.stop_distance_ticks > self._cfg.max_stop_ticks
+                    self._cfg.require_directional_doji
+                    and not self._doji_confirms_direction(bar, candidate_sig.side)
+                ):
+                    close_pos = float((bar.close - bar.low) / bar.range_size) if bar.range_size > Decimal("0") else 0.5
+                    details = (
+                        f"side={candidate_sig.side.value} doji close_pos={close_pos:.2f} "
+                        f"failed directional rejection"
+                    )
+                    rejected_candidates.append(
+                        RejectedCandidate(
+                            signal=candidate_sig,
+                            reason=RejectionReason.DOJI_DIRECTION_MISMATCH,
+                            details=details,
+                        )
+                    )
+                    self._log(
+                        "signal_rejected",
+                        {
+                            "symbol": candidate_sig.symbol,
+                            "signal_id": candidate_sig.signal_id,
+                            "fvg_id": target_fvg.fvg_id,
+                            "reason": RejectionReason.DOJI_DIRECTION_MISMATCH.value,
+                            "details": details,
+                        },
+                        bar.timestamp,
+                    )
+                elif (
+                    candidate_sig.stop_distance_ticks < self._min_stop_ticks
+                    or candidate_sig.stop_distance_ticks > self._max_stop_ticks
                 ):
                     details = (
                         f"stop_distance_ticks={candidate_sig.stop_distance_ticks} "
-                        f"outside [{self._cfg.min_stop_ticks}, {self._cfg.max_stop_ticks}]"
+                        f"outside [{self._min_stop_ticks}, {self._max_stop_ticks}]"
                     )
                     rejected_candidates.append(
                         RejectedCandidate(
@@ -316,12 +363,17 @@ class FVGDojiEngine:
         self._recent_bars.append(bar)
         if len(self._recent_bars) == 3:
             b0, _b1, b2 = self._recent_bars[0], self._recent_bars[1], self._recent_bars[2]
-            min_gap = Decimal(self._cfg.min_fvg_ticks) * self._tick_size
+            min_gap = Decimal(self._min_fvg_ticks) * self._tick_size
+            max_gap = (
+                Decimal(self._max_fvg_ticks) * self._tick_size
+                if self._max_fvg_ticks > 0
+                else None
+            )
 
             bull_gap = b2.low - b0.high
             bear_gap = b0.low - b2.high
 
-            if bull_gap >= min_gap:
+            if bull_gap >= min_gap and (max_gap is None or bull_gap <= max_gap):
                 self._fvg_seq += 1
                 zone = FVGZone(
                     fvg_id=f"FVG-{self._fvg_seq:06d}",
@@ -344,7 +396,7 @@ class FVGDojiEngine:
                     },
                     bar.timestamp,
                 )
-            elif bear_gap >= min_gap:
+            elif bear_gap >= min_gap and (max_gap is None or bear_gap <= max_gap):
                 self._fvg_seq += 1
                 zone = FVGZone(
                     fvg_id=f"FVG-{self._fvg_seq:06d}",

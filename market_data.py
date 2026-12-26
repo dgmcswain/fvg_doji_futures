@@ -133,12 +133,100 @@ class TickBarBuilder:
         return emitted
 
 
+class _ChartLtfAggregator:
+    """Rolls closed 1-minute CHART_FUTURES bars into clock-aligned LTF bars with zero lookahead."""
+
+    def __init__(self, ltf_minutes: int, tz_name: str = "America/New_York") -> None:
+        self._ltf_minutes = ltf_minutes
+        self._ltf_delta = timedelta(minutes=ltf_minutes)
+        self._one_min = timedelta(minutes=1)
+        self._tz = ZoneInfo(tz_name)
+
+        self._bucket_close: datetime | None = None
+        self._open: Decimal | None = None
+        self._high: Decimal | None = None
+        self._low: Decimal | None = None
+        self._close: Decimal | None = None
+        self._volume: int = 0
+        self._symbol: str = ""
+
+    def _compute_bucket_close(self, bar_close_ts: datetime) -> datetime:
+        aware = (
+            bar_close_ts
+            if bar_close_ts.tzinfo is not None
+            else bar_close_ts.replace(tzinfo=timezone.utc)
+        )
+        local_open = (aware - self._one_min).astimezone(self._tz)
+        minutes_since_midnight = local_open.hour * 60 + local_open.minute
+        bucket_start_min = (minutes_since_midnight // self._ltf_minutes) * self._ltf_minutes
+        day_start = local_open.replace(hour=0, minute=0, second=0, microsecond=0)
+        bucket_open = day_start + timedelta(minutes=bucket_start_min)
+        bucket_close = bucket_open + self._ltf_delta
+        return bucket_close.astimezone(aware.tzinfo)
+
+    def _flush_current(self) -> Bar:
+        assert self._bucket_close is not None
+        assert self._open is not None
+        assert self._high is not None
+        assert self._low is not None
+        assert self._close is not None
+        bar = Bar(
+            timestamp=self._bucket_close,
+            open=self._open,
+            high=self._high,
+            low=self._low,
+            close=self._close,
+            volume=self._volume,
+            symbol=self._symbol,
+        )
+        self._bucket_close = None
+        self._open = None
+        self._high = None
+        self._low = None
+        self._close = None
+        self._volume = 0
+        self._symbol = ""
+        return bar
+
+    def update(self, bar_1m: Bar) -> list[Bar]:
+        """Consume a closed 1-minute bar and return any completed LTF bars (0, 1, or 2 on gap+close)."""
+        if self._ltf_minutes <= 1:
+            return [bar_1m]
+
+        target_close = self._compute_bucket_close(bar_1m.timestamp)
+        emitted: list[Bar] = []
+
+        if self._bucket_close is not None and target_close > self._bucket_close:
+            emitted.append(self._flush_current())
+
+        if self._bucket_close is None:
+            self._bucket_close = target_close
+            self._open = bar_1m.open
+            self._high = bar_1m.high
+            self._low = bar_1m.low
+            self._close = bar_1m.close
+            self._volume = bar_1m.volume
+            self._symbol = bar_1m.symbol
+        else:
+            assert self._high is not None and self._low is not None
+            self._high = max(self._high, bar_1m.high)
+            self._low = min(self._low, bar_1m.low)
+            self._close = bar_1m.close
+            self._volume += bar_1m.volume
+
+        if bar_1m.timestamp >= self._bucket_close:
+            emitted.append(self._flush_current())
+
+        return emitted
+
+
 class SchwabMarketDataFeed:
     """Real-time Schwab WebSocket futures feed (`LEVELONE_FUTURES` & `CHART_FUTURES`).
 
     Uses `schwabdev.Stream` (`wss://streamer-api.schwab.com/ws`) for sub-second L1
-    bid/ask/trade streaming and 1-minute futures OHLCV candles. Zero REST price
-    polling and strictly zero mock/synthetic data fallbacks.
+    bid/ask/trade streaming and 1-minute futures OHLCV candles rolled up to
+    ``strategy.ltf_minutes``. Zero REST price polling and strictly zero mock/synthetic
+    data fallbacks.
     """
 
     def __init__(
@@ -175,6 +263,8 @@ class SchwabMarketDataFeed:
         self._l1_state: dict[str, dict[str, Any]] = {}
         # Latest in-progress CHART_FUTURES candle per symbol (emitted strictly on close)
         self._pending_chart_bars: dict[str, tuple[int, Bar]] = {}
+        self._last_emitted_chart_ms: dict[str, int] = {}
+        self._chart_ltf_aggregators: dict[str, _ChartLtfAggregator] = {}
         self._chart_bars_seen: set[str] = set()
         self._tick_bar_builders: dict[str, TickBarBuilder] = {}
 
@@ -355,13 +445,41 @@ class SchwabMarketDataFeed:
                     self._chart_bars_seen.add(sym)
                     self._last_event_ts = section_ts
 
+                    last_emitted = self._last_emitted_chart_ms.get(sym)
+                    if last_emitted is not None and chart_ms_int <= last_emitted:
+                        continue
+
                     prev = self._pending_chart_bars.get(sym)
                     if prev is not None and chart_ms_int > prev[0]:
-                        # Previous minute bar is now definitively closed (zero lookahead)
-                        events.append(prev[1])
-                    self._pending_chart_bars[sym] = (chart_ms_int, bar)
+                        # Previous buffered minute bar is now definitively closed (zero lookahead)
+                        self._pending_chart_bars.pop(sym, None)
+                        self._last_emitted_chart_ms[sym] = prev[0]
+                        events.extend(self._emit_closed_chart_bar(sym, prev[1]))
+
+                    if section_ts >= bar_close_ts:
+                        # Schwab CHART_FUTURES delivered an already-closed 1m candle:
+                        # emit immediately instead of waiting 60s for the next minute's candle.
+                        self._pending_chart_bars.pop(sym, None)
+                        self._last_emitted_chart_ms[sym] = chart_ms_int
+                        events.extend(self._emit_closed_chart_bar(sym, bar))
+                    else:
+                        # In-progress intra-minute candle: buffer until closed (zero lookahead).
+                        self._pending_chart_bars[sym] = (chart_ms_int, bar)
 
         return events
+
+    def _emit_closed_chart_bar(self, sym: str, bar_1m: Bar) -> list[Bar]:
+        """Roll a closed 1m CHART_FUTURES candle up to strategy.ltf_minutes."""
+        if self._strategy.ltf_minutes <= 1:
+            return [bar_1m]
+        agg = self._chart_ltf_aggregators.get(sym)
+        if agg is None:
+            agg = _ChartLtfAggregator(
+                ltf_minutes=self._strategy.ltf_minutes,
+                tz_name=self._tz_name,
+            )
+            self._chart_ltf_aggregators[sym] = agg
+        return agg.update(bar_1m)
 
     def _on_schwab_message(self, message: str) -> None:
         for ev in self.parse_message(message):
@@ -507,12 +625,17 @@ class SchwabMarketDataFeed:
             if not getattr(resp, "ok", False):
                 return []
             candles = resp.json().get("candles", [])
+            now = self._clock.now()
+            ltf_delta = timedelta(minutes=self._strategy.ltf_minutes)
             bars: list[Bar] = []
             for item in candles[-count:]:
-                open_ts = _epoch_ms_to_utc(item.get("datetime"), self._clock.now())
+                open_ts = _epoch_ms_to_utc(item.get("datetime"), now)
+                close_ts = open_ts + ltf_delta
+                if close_ts > now:
+                    continue
                 bars.append(
                     Bar(
-                        timestamp=open_ts + timedelta(minutes=self._strategy.ltf_minutes),
+                        timestamp=close_ts,
                         open=Decimal(str(item["open"])),
                         high=Decimal(str(item["high"])),
                         low=Decimal(str(item["low"])),

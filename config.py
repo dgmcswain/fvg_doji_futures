@@ -125,11 +125,32 @@ def resolve_cme_front_month(
 
 
 class SymbolSpec(BaseModel):
-    """Per-symbol futures specification (tick size plus optional point value & exchange)."""
+    """Per-symbol futures specification (tick size plus optional point value, exchange, stop and FVG bounds)."""
 
     tick_size: Decimal = Field(gt=Decimal("0"))
     point_value: float | None = Field(default=None, gt=0.0)
     exchange: str | None = Field(default=None, min_length=2)
+    min_stop_ticks: int | None = Field(default=None, ge=1)
+    max_stop_ticks: int | None = Field(default=None, ge=1)
+    min_fvg_ticks: int | None = Field(default=None, ge=1)
+    max_fvg_ticks: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _validate_stop_bounds(self) -> SymbolSpec:
+        if (
+            self.min_stop_ticks is not None
+            and self.max_stop_ticks is not None
+            and self.min_stop_ticks > self.max_stop_ticks
+        ):
+            raise ValueError("symbol min_stop_ticks must be <= max_stop_ticks")
+        if (
+            self.min_fvg_ticks is not None
+            and self.max_fvg_ticks is not None
+            and self.max_fvg_ticks > 0
+            and self.min_fvg_ticks > self.max_fvg_ticks
+        ):
+            raise ValueError("symbol min_fvg_ticks must be <= max_fvg_ticks")
+        return self
 
 
 class ContractConfig(BaseModel):
@@ -280,6 +301,38 @@ class ContractConfig(BaseModel):
         ex = self.spec_for(symbol).exchange
         return ex if ex is not None else self.default_exchange
 
+    def stop_bounds_for(
+        self,
+        symbol: str | None = None,
+        default_min: int = 4,
+        default_max: int = 40,
+    ) -> tuple[int, int]:
+        """Return (min_stop_ticks, max_stop_ticks) for a symbol with strategy fallback defaults."""
+        spec = self.spec_for(symbol)
+        lo = spec.min_stop_ticks if spec.min_stop_ticks is not None else default_min
+        hi = spec.max_stop_ticks if spec.max_stop_ticks is not None else default_max
+        if lo > hi:
+            raise ValueError(
+                f"Resolved stop bounds [{lo}, {hi}] invalid for symbol {symbol or self.active_symbol!r}"
+            )
+        return lo, hi
+
+    def fvg_bounds_for(
+        self,
+        symbol: str | None = None,
+        default_min: int = 2,
+        default_max: int = 0,
+    ) -> tuple[int, int]:
+        """Return (min_fvg_ticks, max_fvg_ticks) for a symbol (0 max = unlimited)."""
+        spec = self.spec_for(symbol)
+        lo = spec.min_fvg_ticks if spec.min_fvg_ticks is not None else default_min
+        hi = spec.max_fvg_ticks if spec.max_fvg_ticks is not None else default_max
+        if hi > 0 and lo > hi:
+            raise ValueError(
+                f"Resolved FVG bounds [{lo}, {hi}] invalid for symbol {symbol or self.active_symbol!r}"
+            )
+        return lo, hi
+
     @property
     def tick_size(self) -> Decimal:
         """Decimal tick size for the currently active contract symbol."""
@@ -306,9 +359,11 @@ class StrategyConfig(BaseModel):
 
     ltf_minutes: int = Field(default=1, ge=1, le=60)
     min_fvg_ticks: int = Field(default=2, ge=1)
+    max_fvg_ticks: int = Field(default=0, ge=0)
     max_fvg_age_bars: int = Field(default=30, ge=1)
     min_doji_range_ticks: int = Field(default=2, ge=1)
     doji_body_ratio: float = Field(default=0.15, ge=0.0, le=1.0)
+    require_directional_doji: bool = Field(default=False)
     sl_buffer_ticks: int = Field(default=2, ge=0)
     risk_reward: float = Field(default=2.0, gt=0.0)
     min_stop_ticks: int = Field(default=4, ge=1)
@@ -319,6 +374,8 @@ class StrategyConfig(BaseModel):
     def _validate_stop_bounds(self) -> StrategyConfig:
         if self.min_stop_ticks > self.max_stop_ticks:
             raise ValueError("min_stop_ticks must be <= max_stop_ticks")
+        if self.max_fvg_ticks > 0 and self.min_fvg_ticks > self.max_fvg_ticks:
+            raise ValueError("min_fvg_ticks must be <= max_fvg_ticks")
         return self
 
 
@@ -504,6 +561,17 @@ class AppSettings(BaseSettings):
             raise ValueError("regime.htf_minutes must be >= strategy.ltf_minutes")
         if self.regime.htf_minutes % self.strategy.ltf_minutes != 0:
             raise ValueError("regime.htf_minutes must be an integer multiple of strategy.ltf_minutes")
+        for sym in self.contract.symbol:
+            self.contract.stop_bounds_for(
+                sym,
+                default_min=self.strategy.min_stop_ticks,
+                default_max=self.strategy.max_stop_ticks,
+            )
+            self.contract.fvg_bounds_for(
+                sym,
+                default_min=self.strategy.min_fvg_ticks,
+                default_max=self.strategy.max_fvg_ticks,
+            )
         return self
 
     @classmethod
